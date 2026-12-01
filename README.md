@@ -148,7 +148,6 @@ On Windows, while a slide runs the pointer stays still and nothing is clicked un
 
 Each corner can run a different action for **1, 2 or 3 presses** (or taps), and one more for **press and hold** (or touch and hold): keep it pressed or touched for half a second.
 
-
 Mute · Play / pause · Next / previous track · Screenshot · Task View / overview · Show desktop · Lock the PC · Notifications · **Open an app** · **Open a website** · **Press a shortcut** · **Run a command** · Nothing
 
 Defaults: top-left = show desktop, top-right = Task View (1 press) / notifications (2), bottom-left = lock, bottom-right = play/pause (1) / next (2) / previous (3). On the edges: left = volume, right = brightness, top = switch windows, bottom = switch virtual desktops.
