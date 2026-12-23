@@ -137,12 +137,19 @@ jobs:
 
   repeat:
     runs-on: macos-15
-    strategy: { fail-fast: false, matrix: { n: [a, b, c] } }
+    strategy: { fail-fast: false, matrix: { kind: [bare, app, awake], n: [a, b] } }
     steps:
       - uses: actions/checkout@v4
       - run: |
           cargo build --release --locked; swiftc -O tools/mac-events.swift -o /tmp/mac-events
-          for i in 1 2 3 4 5 6 7 8 9 10; do python3 tools/mac-e2e.py target/release/margin /tmp/mac-events "top edge back" | grep -v "^PASS\|control\|helper\|^$" || true; done
+          M=target/release/margin
+          if [ ${{ matrix.kind }} != bare ]; then
+            A=dist/Margin.app; mkdir -p $A/Contents/MacOS; cp $M $A/Contents/MacOS/; sed s/VERSION/1.0/ mac/Info.plist > $A/Contents/Info.plist
+            [ ${{ matrix.kind }} = app ] || plutil -insert NSAppSleepDisabled -bool true $A/Contents/Info.plist
+            codesign --force --sign - $A; M=$A/Contents/MacOS/margin
+          fi
+          sed -i '' 's/^    print(("PASS/    print([l[13:] for l in all_logs if "playback" in l]); print(("PASS/' tools/mac-e2e.py
+          for i in 1 2 3 4 5 6 7 8 9 10; do python3 tools/mac-e2e.py $M /tmp/mac-events "two presses" | grep -v "control\|helper\|^$\|^\[\]" || true; done
 
   windows:
     name: build (windows x86_64)

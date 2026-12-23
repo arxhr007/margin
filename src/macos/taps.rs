@@ -83,7 +83,9 @@ impl Taps {
 }
 
 extern "C" fn callback(_: Ref, kind: u32, event: Ref, _: *mut c_void) -> Ref {
-    if super::app::with(|app| app.on_event(kind)).unwrap_or(false) {
+    // SAFETY: `event` is a live event, except for the two "tap disabled" notices, which carry none.
+    let at = if event.is_null() { CGPoint::default() } else { unsafe { CGEventGetLocation(event) } };
+    if super::app::with(|app| app.on_event(kind, at)).unwrap_or(false) {
         std::ptr::null()
     } else {
         event

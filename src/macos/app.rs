@@ -303,14 +303,14 @@ impl App {
 
     /// A mouse event on its way to an app. True hides it. Runs inside the event tap: no calls that
     /// talk to the window server in here, they could stall both sides.
-    pub fn on_event(&mut self, kind: u32) -> bool {
+    pub fn on_event(&mut self, kind: u32, at: CGPoint) -> bool {
         match kind {
             TAP_TIMED_OUT | TAP_DISABLED => {
                 self.taps_off = true;
                 touch::wake();
                 false
             }
-            LEFT_DOWN | RIGHT_DOWN => self.button_down(if kind == LEFT_DOWN { LEFT_UP } else { RIGHT_UP }),
+            LEFT_DOWN | RIGHT_DOWN => self.button_down(if kind == LEFT_DOWN { LEFT_UP } else { RIGHT_UP }, at),
             LEFT_UP | RIGHT_UP => self.button_up(kind),
             MOVED | LEFT_DRAGGED | RIGHT_DRAGGED if self.held_at.is_some() || self.swallowing.is_some() => {
                 self.warp = true;
@@ -321,8 +321,8 @@ impl App {
         }
     }
 
-    fn button_down(&mut self, release: u32) -> bool {
-        self.read_frames(); // the fingers behind this click may still be queued
+    fn button_down(&mut self, release: u32, at: CGPoint) -> bool {
+        self.read_frames(Some(at)); // the fingers behind this click may still be queued
         let hide = self.engine.mouse_down(&self.tracker, &self.settings, &MacEnv::now());
         if hide {
             crate::debug!("hide the click");
@@ -345,13 +345,14 @@ impl App {
     /// A press or release from a recording.
     pub fn replay_button(&mut self, down: bool) {
         if down {
-            self.button_down(LEFT_UP);
+            self.button_down(LEFT_UP, pointer());
         } else {
             self.button_up(LEFT_UP);
         }
     }
 
-    fn read_frames(&mut self) {
+    /// `at`: where the pointer is, when that is known. Inside an event tap it has to be.
+    fn read_frames(&mut self, at: Option<CGPoint>) {
         for frame in touch::take_frames() {
             // With two trackpads, the one touched first is in charge until all its fingers lift.
             if self.active.is_some_and(|a| a != frame.device) && self.tracker.count() > 0 {
@@ -363,7 +364,7 @@ impl App {
                 crate::debug!("a frame waited {late} ms for the main thread");
             }
             if self.tracker.count() == 0 && !frame.fingers.is_empty() {
-                self.landed = pointer();
+                self.landed = at.unwrap_or_else(pointer);
             }
             self.active = (!frame.fingers.is_empty()).then_some(frame.device);
             self.tracker.commit(&frame.fingers, false);
@@ -374,7 +375,7 @@ impl App {
 
     /// Everything that waits for the main thread: fingers, effects, the pointer, the taps.
     fn work(&mut self) {
-        self.read_frames();
+        self.read_frames(None);
         self.after_engine();
         if self.taps_off {
             self.taps_off = false;
