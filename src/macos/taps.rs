@@ -29,6 +29,11 @@ impl Tap {
         // SAFETY: `port` is a live event tap.
         unsafe { CGEventTapEnable(self.port, on) }
     }
+
+    fn enabled(&self) -> bool {
+        // SAFETY: `port` is a live event tap.
+        unsafe { CGEventTapIsEnabled(self.port) }
+    }
 }
 
 impl Drop for Tap {
@@ -62,6 +67,12 @@ impl Taps {
 
     pub fn hold_pointer(&self, on: bool) {
         self.moves.enable(on);
+    }
+
+    /// Whether the taps that should be on are on. macOS reports every tap that is switched off, also
+    /// the ones Margin switches off itself, so such a report alone means nothing.
+    pub fn working(&self, holding_pointer: bool) -> bool {
+        self.clicks.enabled() && (!holding_pointer || self.moves.enabled())
     }
 
     /// Switches the taps on again after macOS switched one off.

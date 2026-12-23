@@ -54,11 +54,11 @@ extern "C" {
 extern "C" {
     pub fn CGEventTapCreate(tap: u32, place: u32, options: u32, mask: u64, callback: TapCallback, info: *mut c_void) -> Ref;
     pub fn CGEventTapEnable(tap: Ref, enable: bool);
+    pub fn CGEventTapIsEnabled(tap: Ref) -> bool;
     pub fn CGEventCreate(source: Ref) -> Ref;
     pub fn CGEventGetLocation(event: Ref) -> CGPoint;
     pub fn CGEventCreateKeyboardEvent(source: Ref, key: u16, down: bool) -> Ref;
     pub fn CGEventCreateScrollWheelEvent2(source: Ref, units: u32, wheels: u32, w1: i32, w2: i32, w3: i32) -> Ref;
-    pub fn CGEventCreateMouseEvent(source: Ref, kind: u32, at: CGPoint, button: u32) -> Ref;
     pub fn CGEventSetFlags(event: Ref, flags: u64);
     pub fn CGEventPost(tap: u32, event: Ref);
     pub fn CGEventSourceCreate(state: i32) -> Ref;

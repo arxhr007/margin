@@ -367,7 +367,9 @@ impl App {
         self.after_engine();
         if self.taps_off {
             self.taps_off = false;
-            self.recover_taps();
+            if self.taps.as_ref().is_some_and(|t| !t.working(self.held_at.is_some())) {
+                self.recover_taps();
+            }
         }
     }
 

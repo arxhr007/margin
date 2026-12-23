@@ -66,25 +66,72 @@ jobs:
       - uses: actions/checkout@v4
       - run: cargo test --locked
 
-  # The Mac app is a beta, so nothing waits for this job but the Mac part of a release.
+  # The Mac app is a beta: a release goes out without it when these two jobs fail.
+  mac-test:
+    name: test (mac)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked
+
   mac:
-    name: test and build (mac)
+    name: build and try (mac)
     needs: plan
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      - run: cargo test --locked
       - name: build Margin.app
+        env:
+          # only builds that people download are signed; see docs/signing.md
+          MACOS_CERT_P12: ${{ needs.plan.outputs.build == 'true' && secrets.MACOS_CERT_P12 || '' }}
+          MACOS_CERT_PASSWORD: ${{ needs.plan.outputs.build == 'true' && secrets.MACOS_CERT_PASSWORD || '' }}
         run: scripts/build-mac.sh
       - name: play finger movements through the app
         run: |
           swiftc -O tools/mac-events.swift -o "$RUNNER_TEMP/mac-events"
           python3 tools/mac-e2e.py dist/Margin.app/Contents/MacOS/margin "$RUNNER_TEMP/mac-events"
+      - name: install, open and remove it
+        run: |
+          export MARGIN_BASE_URL="file://$PWD/dist" MARGIN_APP_DIR="$RUNNER_TEMP/apps"
+          sh scripts/install.sh
+          sleep 8
+          pgrep -fl Margin.app/Contents/MacOS/margin
+          cat "$HOME/Library/Application Support/Margin/"*.log
+          screencapture -x dist/screen.png || true
+          sh scripts/install.sh   # again, over the running one
+          sleep 2
+          pgrep -fl Margin.app/Contents/MacOS/margin
+          sh scripts/install.sh --uninstall
+          ! pgrep -fl Margin.app/Contents/MacOS/margin
+          [ ! -e "$MARGIN_APP_DIR/Margin.app" ]
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-screenshot
+          path: dist/screen.png
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: mac
           path: dist/Margin-macos.zip*
+
+  # TEMPORARY: checks the signing path with a throwaway certificate
+  sign-check:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: |
+          O=$(brew --prefix openssl@3)/bin/openssl; cd "$RUNNER_TEMP"
+          $O req -x509 -newkey rsa:2048 -nodes -days 7300 -keyout margin.key -out margin.crt -subj "/CN=Margin self-signed" -addext "basicConstraints=critical,CA:false" -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning"
+          $O pkcs12 -export -legacy -inkey margin.key -in margin.crt -out margin.p12 -passout pass:test
+          export MACOS_CERT_P12=$(base64 -i margin.p12) MACOS_CERT_PASSWORD=test
+          cd "$GITHUB_WORKSPACE"; scripts/build-mac.sh; cp -R dist/Margin.app /tmp/old.app
+          sed -i '' 's/look for its icon/look for the icon/' src/macos/mod.rs; scripts/build-mac.sh
+          REQ=$(codesign -d -r- /tmp/old.app 2>/dev/null | sed -n 's/^.*designated => //p'); echo "REQ $REQ"
+          codesign --verify -R="$REQ" dist/Margin.app && echo "UPDATE KEEPS IDENTITY"
+          dist/Margin.app/Contents/MacOS/margin --version
 
   windows:
     name: build (windows x86_64)
@@ -167,7 +214,8 @@ jobs:
 
   release:
     name: publish the release
-    needs: [plan, windows, linux]
+    # the Mac jobs are only waited for: their result is not asked for below
+    needs: [plan, windows, linux, mac-test, mac]
     # the linux job counts as a success even when only arm64 failed (continue-on-error above)
     if: ${{ !cancelled() && needs.plan.outputs.release == 'true' && needs.windows.result == 'success' && needs.linux.result == 'success' }}
     runs-on: ubuntu-latest
@@ -176,6 +224,7 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - run: rm -f dist/screen.png
       - name: create the tag and release if needed, then upload the binaries
         env:
           GH_TOKEN: ${{ github.token }}

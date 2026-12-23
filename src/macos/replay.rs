@@ -58,7 +58,7 @@ pub fn start(path: &str) -> Result<(), String> {
     let steps = read(path)?;
     let source = super::app::run_loop_source(on_button) as usize;
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(1500)); // the app settles first
+        std::thread::sleep(Duration::from_millis(1000)); // the app settles first
         for (wait, step) in steps {
             std::thread::sleep(Duration::from_millis(wait));
             match step {
@@ -69,7 +69,7 @@ pub fn start(path: &str) -> Result<(), String> {
                 }
             }
         }
-        std::thread::sleep(Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(700));
         super::app::ask_to_stop();
     });
     Ok(())

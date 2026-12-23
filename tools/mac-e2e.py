@@ -17,6 +17,7 @@ import json, os, queue, subprocess, sys, tempfile, threading, time
 MARGIN, EVENTS = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 CMD, SHIFT, CTRL = 0x100000, 0x20000, 0x40000
 fails = 0
+all_logs = []
 
 
 def check(name, ok, detail=""):
@@ -62,6 +63,16 @@ ready = listener.wait_for("ready", 20)
 live = ready == "ready true"
 print(f"helper: {ready}")
 
+# What macOS itself makes of one press, made by the helper: media keys can show up more than once.
+copies = 1
+if live:
+    listener.send("media 16")
+    listener.send(f"key 124 {CTRL | 0xA00000}")
+    time.sleep(1)
+    print(f"control: {listener.lines[1:]}")
+    copies = listener.lines.count("special 16 fine false")
+    check("the helper sees its own media key", copies > 0, listener.lines)
+
 next_id = 0
 
 
@@ -103,6 +114,7 @@ def margin(steps, settings=None, during=None):
         m.p.kill()
         check("Margin quits after the recording", False, "\n      ".join(m.lines[-20:]))
     time.sleep(0.3)
+    all_logs.extend(m.lines)
     return m.lines, listener.lines[first:]
 
 
@@ -118,7 +130,7 @@ def both(name, steps, effect_ok, events_ok, settings=None):
     log, events = margin(steps, settings)
     check(name + ": gesture", effect_ok(effects(log)), summary(log, events))
     if live:
-        check(name + ": events", events_ok(events), summary(log, events))
+        check(name + ": events", events_ok([e for e in events if not e.startswith("app ")]), summary(log, events))
 
 
 VOLUME_UP, VOLUME_DOWN, BRIGHT_UP, MUTE, PLAY, NEXT = 0, 1, 2, 7, 16, 17
@@ -140,10 +152,10 @@ both("bottom edge = spaces", slide(0.3, 0.01, 0.5, 0.02),
      lambda fx: any("Combo { vk: 39, mods: [162]" in f for f in fx),
      lambda ev: any(e.startswith("key 124 ") and int(e.split()[-1]) & CTRL for e in ev))
 both("one press in the bottom-right corner = play", press(0.95, 0.05),
-     lambda fx: any("PlayPause" in f for f in fx), lambda ev: len(special(ev, PLAY, False)) == 1)
+     lambda fx: any("PlayPause" in f for f in fx), lambda ev: len(special(ev, PLAY, False)) == copies)
 both("two presses = next track", press(0.95, 0.05, 2),
      lambda fx: any("NextTrack" in f for f in fx) and not any("PlayPause" in f for f in fx),
-     lambda ev: len(special(ev, NEXT, False)) == 1 and not special(ev, PLAY, False))
+     lambda ev: len(special(ev, NEXT, False)) == copies and not special(ev, PLAY, False))
 both("the middle stays a normal trackpad", slide(0.3, 0.3, 0.7, 0.7) + press(0.5, 0.5),
      lambda fx: not fx, lambda ev: not [e for e in ev if e.startswith(("key", "special", "scroll"))])
 both("two fingers never trigger an edge", ["8 90,0.01,0.3 91,0.2,0.3"] + [f"8 90,0.01,{0.3 + i / 100} 91,0.2,{0.3 + i / 100}" for i in range(30)] + ["8"],
@@ -159,7 +171,7 @@ both("zoom = Command and +", slide(0.3, 0.01, 0.6, 0.02), lambda fx: any("CtrlWh
 both("your own shortcut, with Cmd", slide(0.99, 0.3, 0.98, 0.6), lambda fx: any("vk: 90" in f and "91" in f for f in fx),
      lambda ev: f"key 6 flags {CMD | SHIFT}" in ev, own)
 both("a corner that works by tap", slide(0.05, 0.95, 0.05, 0.95, steps=8), lambda fx: any("Mute" in f for f in fx),
-     lambda ev: len(special(ev, MUTE, False)) == 1, own)
+     lambda ev: len(special(ev, MUTE, False)) == copies, own)
 
 if live:
     def real_click(m):
@@ -171,9 +183,9 @@ if live:
 
     global_id = 500
     log, events = margin([f"8 {global_id},0.95,0.05", f"600 {global_id},0.95,0.05", "8"], during=real_click)
-    check("a real click in a corner is hidden from apps", "mouse down" not in events and "mouse up" not in events and any("PlayPause" in f for f in effects(log)), summary(log, events))
+    check("a real click in a corner is hidden from apps", "app mouse down" not in events and "app mouse up" not in events and any("PlayPause" in f for f in effects(log)), summary(log, events))
     log, events = margin([f"8 {global_id},0.5,0.5", f"600 {global_id},0.5,0.5", "8"], during=real_click)
-    check("a real click in the middle reaches apps", "mouse down" in events and "mouse up" in events, summary(log, events))
+    check("a real click in the middle reaches apps", "app mouse down" in events and "app mouse up" in events, summary(log, events))
 
     where = {}
 
@@ -197,6 +209,8 @@ if live:
     check("the pointer stands still during a slide", where.get("during") == "pointer 400 300", where)
     check("and moves again right after it", where.get("after") == "pointer 430 300", where)
 
+troubles = [l for l in all_logs if "[error]" in l]
+check("Margin logged no errors", not troubles, troubles)
 print("\nall passed" if not fails else f"\n{fails} failed")
 if not live:
     print("NOTE: no Accessibility permission here, so only the gestures were checked, not the events.")
