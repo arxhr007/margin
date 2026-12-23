@@ -96,7 +96,7 @@ jobs:
           export MARGIN_BASE_URL="file://$PWD/dist" MARGIN_APP_DIR="$RUNNER_TEMP/apps"
           log="$HOME/Library/Application Support/Margin/margin.log"
           running() { pgrep -fl Margin.app/Contents/MacOS/margin; }
-          wait_for() { for _ in $(seq 40); do grep -q "$1" "$log" 2>/dev/null && return; sleep 0.5; done; echo "never logged: $1"; cat "$log"; exit 1; }
+          wait_for() { for _ in $(seq 40); do grep -q "$1" "$log" 2>/dev/null && return; sleep 0.5; done; echo "never logged: $1"; cat "$log"; sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select client, auth_value, auth_reason, length(csreq) from access where client like '%margin%'"; pgrep -l tccd; pkill -f MacOS/margin; sleep 2; echo "--- after a fresh start:"; open "$MARGIN_APP_DIR/Margin.app" --args --diag; sleep 6; tail -8 "$log"; exit 1; }
           # flips Margin's switch in System Settings; possible only because these Macs run without SIP
           permission() { sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "update access set auth_value = $1 where service = 'kTCCServiceAccessibility' and client = 'io.github.arxhr007.margin'; select changes();" | grep -qx 1; sudo pkill -x tccd || true; }
 
