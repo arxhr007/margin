@@ -84,7 +84,7 @@ define_class!(
 
         #[unsafe(method(marginWoke:))]
         fn woke(&self, _note: &NSNotification) {
-            app::with(|a| a.woke_up());
+            let _ = app::with(|a| a.woke_up());
         }
     }
 );
@@ -114,7 +114,7 @@ fn open(what: &str) {
 /// Opens the settings page in the browser; the page is served by this program.
 pub fn open_settings() {
     match crate::web::background() {
-        Ok(url) => open(url),
+        Ok(url) => open(&url),
         Err(e) => crate::log::error(format!("could not start the settings page: {e}")),
     }
 }

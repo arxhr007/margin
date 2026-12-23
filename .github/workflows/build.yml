@@ -86,15 +86,6 @@ jobs:
           name: mac
           path: dist/Margin-macos.zip*
 
-  probe:
-    runs-on: macos-15
-    steps:
-      - run: |
-          csrutil status; sw_vers
-          sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select service,client,auth_value from access" | head -40
-          grep -E "NX_KEYTYPE_(SOUND|BRIGHT|MUTE|PLAY|NEXT|PREV|FAST|REWIND)" "$(xcrun --show-sdk-path)/System/Library/Frameworks/IOKit.framework/Headers/hidsystem/ev_keymap.h"
-          ls /System/Applications/Utilities | grep -i screen
-
   windows:
     name: build (windows x86_64)
     needs: [plan, test]
