@@ -62,7 +62,7 @@ pub fn start(path: &str) -> Result<(), String> {
         for (wait, step) in steps {
             std::thread::sleep(Duration::from_millis(wait));
             match step {
-                Step::Fingers(fingers) => touch::push(Frame { device: 1, fingers }),
+                Step::Fingers(fingers) => touch::push(Frame::now(1, fingers)),
                 Step::Button(down) => {
                     BUTTONS.lock().unwrap().push(down);
                     super::app::signal(source as super::sys::Ref);

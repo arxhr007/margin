@@ -2,7 +2,7 @@
 """End-to-end test of the Mac app, with no trackpad needed.
 
     swiftc -O tools/mac-events.swift -o /tmp/mac-events
-    python3 tools/mac-e2e.py target/release/margin /tmp/mac-events
+    python3 tools/mac-e2e.py target/release/margin /tmp/mac-events [part of a test's name]
 
 `margin --replay` plays finger movements through the real program. The helper listens to the events
 that come out and makes the clicks and pointer movements a trackpad would make. It uses a private home
@@ -15,6 +15,7 @@ events, and the script says so.
 import json, os, queue, subprocess, sys, tempfile, threading, time
 
 MARGIN, EVENTS = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
+ONLY = sys.argv[3] if len(sys.argv) > 3 else ""
 CMD, SHIFT, CTRL = 0x100000, 0x20000, 0x40000
 fails = 0
 all_logs = []
@@ -123,10 +124,13 @@ def effects(log):
 
 
 def summary(log, events):
-    return f"effects: {effects(log)}\n      events: {events}\n      log: {[l for l in log if 'frame' not in l and 'effect' not in l]}"
+    return f"effects: {effects(log)}\n      events: {events}\n      log: {[l for l in log if 'frame n' not in l and 'effect' not in l]}" \
+        f"\n      first and last fingers: {[l for l in log if 'frame n' in l][:3]} {[l for l in log if 'frame n' in l][-2:]}"
 
 
 def both(name, steps, effect_ok, events_ok, settings=None):
+    if ONLY not in name:
+        return
     log, events = margin(steps, settings)
     check(name + ": gesture", effect_ok(effects(log)), summary(log, events))
     if live:
@@ -173,7 +177,7 @@ both("your own shortcut, with Cmd", slide(0.99, 0.3, 0.98, 0.6), lambda fx: any(
 both("a corner that works by tap", slide(0.05, 0.95, 0.05, 0.95, steps=8), lambda fx: any("Mute" in f for f in fx),
      lambda ev: len(special(ev, MUTE, False)) == copies, own)
 
-if live:
+if live and not ONLY:
     def real_click(m):
         m.wait_for("frame n=1")
         time.sleep(0.15)

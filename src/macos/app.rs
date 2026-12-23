@@ -25,11 +25,18 @@ extern "C" fn on_signal(_: libc::c_int) {
     STOP.store(true, Ordering::SeqCst);
 }
 
-struct MacEnv;
+/// The engine's view of the outside, with the time of the event it is looking at.
+struct MacEnv(u64);
+
+impl MacEnv {
+    fn now() -> MacEnv {
+        MacEnv(crate::now_ms())
+    }
+}
 
 impl Env for MacEnv {
     fn now_ms(&self) -> u64 {
-        crate::now_ms()
+        self.0
     }
     fn fine_held(&self) -> bool {
         fine_modifiers_held()
@@ -316,7 +323,7 @@ impl App {
 
     fn button_down(&mut self, release: u32) -> bool {
         self.read_frames(); // the fingers behind this click may still be queued
-        let hide = self.engine.mouse_down(&self.tracker, &self.settings, &MacEnv);
+        let hide = self.engine.mouse_down(&self.tracker, &self.settings, &MacEnv::now());
         if hide {
             crate::debug!("hide the click");
             self.swallowing = Some(release);
@@ -351,13 +358,17 @@ impl App {
                 continue;
             }
             self.last_frame = crate::now_ms();
+            let late = self.last_frame.saturating_sub(frame.at);
+            if late > 100 {
+                crate::debug!("a frame waited {late} ms for the main thread");
+            }
             if self.tracker.count() == 0 && !frame.fingers.is_empty() {
                 self.landed = pointer();
             }
             self.active = (!frame.fingers.is_empty()).then_some(frame.device);
             self.tracker.commit(&frame.fingers, false);
             log_frame(&self.tracker);
-            self.engine.on_frame(&self.tracker, &self.settings, &MacEnv);
+            self.engine.on_frame(&self.tracker, &self.settings, &MacEnv(frame.at));
         }
     }
 
@@ -454,7 +465,7 @@ impl App {
         }
         if due(&mut self.momentum_deadline) {
             self.momentum_deadline = Some(now + MOMENTUM_TICK_MS as u64); // StopMomentumTimer clears it
-            self.engine.momentum_tick(&MacEnv);
+            self.engine.momentum_tick(&MacEnv::now());
         }
         if self.last_check == 0 || now.saturating_sub(self.last_check) >= 1000 {
             self.last_check = now.max(1);

@@ -36,3 +36,40 @@ Get-AuthenticodeSignature .\margin.exe | Format-List Status, SignerCertificate
 ```
 
 `Status` should be `Valid`, with SignPath Foundation as the signer.
+
+# Signing the Mac app
+
+Apple's own certificates cost about $99 a year, so Margin.app is signed with a free self-signed one.
+macOS doesn't trust it any more than an unsigned app, but it gives every release the same identity:
+the Accessibility permission a user gave to one version then also counts for the next. Without it the
+build still works, signed "ad hoc", and users have to allow Margin again after every update.
+
+## One-time setup
+
+In Git Bash, Linux or a Mac with OpenSSL 3, in a folder outside this repository:
+
+```sh
+export MSYS_NO_PATHCONV=1
+openssl req -x509 -newkey rsa:2048 -nodes -days 7300 -keyout margin.key -out margin.crt \
+  -subj "/CN=Margin self-signed" -addext "basicConstraints=critical,CA:false" \
+  -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning"
+openssl pkcs12 -export -legacy -inkey margin.key -in margin.crt -out margin.p12   # asks for a password
+base64 -w0 margin.p12 > margin.txt      # on a Mac: base64 -i margin.p12 -o margin.txt
+```
+
+In this repository (Settings → Secrets and variables → Actions) add two secrets:
+
+- `MACOS_CERT_P12`: the contents of `margin.txt`
+- `MACOS_CERT_PASSWORD`: the password you chose
+
+Keep `margin.p12` and its password somewhere safe, then delete the other files. With a new certificate
+every user has to allow Margin once more. Never commit any of these files.
+
+## Checking a build
+
+```sh
+codesign -d -r- Margin.app
+```
+
+It should print `identifier "io.github.arxhr007.margin" and certificate leaf = H"..."`, with the same
+value for every release. `cdhash` instead means the build was signed ad hoc.

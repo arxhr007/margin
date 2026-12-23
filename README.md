@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="Platforms: Windows 10 and 11, Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078d4">
+  <img alt="Platforms: Windows 10 and 11, Linux, macOS (beta)" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS%20beta-0078d4">
   <img alt="Built with Rust" src="https://img.shields.io/badge/built%20with-Rust-dea584">
   <img alt="Size: about 0.6 MB" src="https://img.shields.io/badge/binary-~0.6%20MB-2ea44f">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue">
@@ -43,7 +43,15 @@ irm https://raw.githubusercontent.com/arxhr007/margin/main/scripts/install.ps1 |
 curl -fsSL https://raw.githubusercontent.com/arxhr007/margin/main/scripts/install.sh | sh
 ```
 
-Both scripts download the latest release, check its SHA-256, install it for your user only, and start it. They are short, so you can [read the Windows one](scripts/install.ps1) and [the Linux one](scripts/install.sh) first.
+**macOS 13 or later (beta)**, Apple silicon or Intel. Run the same line in Terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/arxhr007/margin/main/scripts/install.sh | sh
+```
+
+Then turn on **Margin** under *System Settings → Privacy & Security → Accessibility*. See [macOS](#macos-beta) for what works and what doesn't yet.
+
+The scripts download the latest release, check its SHA-256, install it, and start it, without administrator rights except for one step on Linux. They are short, so you can [read the Windows one](scripts/install.ps1) and [the Linux and macOS one](scripts/install.sh) first.
 
 <details>
 <summary><b>Installer options, manual download, build from source</b></summary>
@@ -69,7 +77,7 @@ curl -fsSL https://raw.githubusercontent.com/arxhr007/margin/main/scripts/instal
 
 It installs `~/.local/bin/margin`, does one `sudo` step for the permissions described under [Linux](#linux), and sets up a systemd user service that starts with your desktop session.
 
-**Manual download.** Every [release](../../releases) has `margin.exe` (Windows), `margin-linux-x86_64` and `margin-linux-aarch64` (Linux, static, no dependencies), each with a `.sha256` file. On other CPUs, build from source.
+**Manual download.** Every [release](../../releases) has `margin.exe` (Windows), `margin-linux-x86_64` and `margin-linux-aarch64` (Linux, static, no dependencies) and `Margin-macos.zip` (macOS), each with a `.sha256` file. On other CPUs, build from source.
 
 **Build from source** (needs the [Rust toolchain](https://rustup.rs); on Windows also the "Desktop development with C++" build tools):
 
@@ -80,11 +88,13 @@ cargo build --release     # target/release/margin  (margin.exe on Windows)
 ```
 
 > The Windows exe is not code-signed. If you download it in a browser, SmartScreen may say "Windows protected your PC": choose **More info → Run anyway**. The PowerShell installer avoids this.
+>
+> The Mac app is not notarized by Apple. If you download it in a browser, macOS refuses to open it the first time: go to *System Settings → Privacy & Security*, scroll down and choose **Open Anyway**. The Terminal installer avoids this.
 </details>
 
 ## Contents
 
-[Screenshots](#screenshots) · [Using Margin](#using-margin) · [Custom keys](#custom-keys) · [Per-app settings](#per-app-settings) · [Linux](#linux) · [Settings file](#settings-file) · [Troubleshooting](#troubleshooting) · [How it works](#how-it-works) · [Build and test](#build-and-test) · [Related projects](#related-projects) · [Code signing policy](#code-signing-policy) · [Contributing](#contributing) · [License](#license)
+[Screenshots](#screenshots) · [Using Margin](#using-margin) · [Custom keys](#custom-keys) · [Per-app settings](#per-app-settings) · [Linux](#linux) · [macOS](#macos-beta) · [Settings file](#settings-file) · [Troubleshooting](#troubleshooting) · [How it works](#how-it-works) · [Build and test](#build-and-test) · [Related projects](#related-projects) · [Code signing policy](#code-signing-policy) · [Contributing](#contributing) · [License](#license)
 
 ## Screenshots
 
@@ -109,7 +119,7 @@ cargo build --release     # target/release/margin  (margin.exe on Windows)
 
 ## Using Margin
 
-On Windows, left-click the tray icon (or launch `margin.exe` again) to open settings. On Linux, run `margin settings`.
+On Windows, left-click the tray icon (or launch `margin.exe` again) to open settings. On Linux, run `margin settings`. On a Mac, choose **Settings…** in the menu of Margin's icon in the menu bar.
 
 ### Edges: slide along them
 
@@ -229,9 +239,32 @@ sudo modprobe uinput && sudo udevadm control --reload-rules && sudo udevadm trig
 
 `margin settings` only listens on `127.0.0.1` and every request needs a random key that is part of the link it prints, so other programs and web pages can't change your settings (they could otherwise add a "run a command" corner). Changes you make there are applied by the running program within a second.
 
+## macOS (beta)
+
+Margin on a Mac is a menu bar app. **It is a beta:** the program is tested on real Macs in CI with played-back finger movements, but those Macs have no trackpad, and the maintainer doesn't own a MacBook. If you try it, [please say how it went](https://github.com/arxhr007/margin/issues/new), also when everything works.
+
+**Permission.** Margin needs *System Settings → Privacy & Security → Accessibility* to send keys, hide edge clicks from apps and hold the pointer still during a slide. It starts working within seconds of turning it on. After an update macOS may ask for it again.
+
+**Menu.** Settings… (a page in your browser), On, Start at login, Open log, Quit.
+
+**Defaults:** left edge = volume, right = brightness, top = switch apps (Command+Tab, open until you lift your finger), bottom = switch spaces. Corners: top-left = show desktop, top-right = Mission Control (1 press) / Notification Center (2), bottom-left = lock, bottom-right = play/pause (1) / next (2) / previous (3).
+
+What is different from Windows:
+
+- Volume and brightness go through the Mac's own keys, in quarter steps, so macOS shows its own display.
+- Zoom presses Command with + or −.
+- In shortcuts, `Cmd` is the Command key and `Alt` is Option.
+- Per-app settings and turning off in full screen are not there yet; the settings for all apps are used.
+
+Things to know:
+
+- Margin reads the trackpad through `MultitouchSupport`, a framework Apple doesn't document. Other trackpad apps do the same, but a macOS update could break it. Margin checks what it reads, and turns itself off with a message in its menu if the format changes.
+- macOS has gestures at the edges too: two fingers in from the right edge open Notification Center. Margin only reacts to one finger, so the two don't clash.
+- To record what Margin sees for a bug report, quit it and run `open -a Margin --args --diag`, reproduce the problem, then choose **Open log** in the menu.
+
 ## Settings file
 
-Settings are saved automatically to `%APPDATA%\Margin\settings.json` on Windows and `~/.config/margin/settings.json` on Linux, so you can also edit them by hand (comments and trailing commas are allowed). The running program applies a saved change within a second. If the file has a mistake, Margin writes the error to its log, keeps a copy of your file as `settings.json.broken`, and carries on with the settings it already had (the defaults, if it was just starting). It won't write over your file until you change something in Margin. The format is the same on both. The example below is shortened: a `sections` list that leaves a zone out leaves it unassigned, so list every zone you want to keep.
+Settings are saved automatically to `%APPDATA%\Margin\settings.json` on Windows, `~/.config/margin/settings.json` on Linux and `~/Library/Application Support/Margin/settings.json` on macOS, so you can also edit them by hand (comments and trailing commas are allowed). The running program applies a saved change within a second. If the file has a mistake, Margin writes the error to its log, keeps a copy of your file as `settings.json.broken`, and carries on with the settings it already had (the defaults, if it was just starting). It won't write over your file until you change something in Margin. The format is the same everywhere. The example below is shortened: a `sections` list that leaves a zone out leaves it unassigned, so list every zone you want to keep.
 
 ```json
 {
@@ -264,7 +297,7 @@ Settings are saved automatically to `%APPDATA%\Margin\settings.json` on Windows 
 
 | Field | Meaning |
 | --- | --- |
-| `activation` | `slideIn` or `press`: whether edges need a click, unless a section's `needsClick` says otherwise (Windows) |
+| `activation` | `slideIn` or `press`: whether edges need a click, unless a section's `needsClick` says otherwise (Windows and macOS) |
 | `speed` | `slow`, `medium` or `fast` |
 | `edgeDepth`, `cornerSize` | size of the edge strips and corner squares, as a fraction of the touchpad |
 | `entryStrip` | slide-in mode: how close to the edge a finger must first appear |
@@ -309,6 +342,12 @@ Margin sends real key events through a virtual keyboard, so the app or desktop d
 </details>
 
 <details>
+<summary><b>Mac: Margin is allowed under Accessibility, but its menu says it needs the permission</b></summary>
+
+macOS ties the permission to one exact build. Select Margin in that list, remove it with the **−** button, then quit and open Margin again and allow it when asked.
+</details>
+
+<details>
 <summary><b>Brightness says "not available" (Windows)</b></summary>
 
 Brightness uses Windows' built-in display interface, which only exists for a laptop's own screen. External monitors and most desktop PCs don't have it.
@@ -342,7 +381,8 @@ Some vendor touchpad tools (Synaptics, ELAN, Lenovo, ASUS and similar) have thei
 
 - **Windows:** Raw Input for the HID digitizer usage page `0x0D` / touchpad `0x05`, parsed with `HidP_*`, so it keeps working while other windows have focus. A `WH_MOUSE_LL` hook hides edge clicks and freezes the pointer. `SendInput` sends keys. Brightness goes through WMI on a background thread. The settings window, tray icon and on-screen display are plain Win32 with per-monitor DPI awareness.
 - **Linux:** the touchpad is read from `/dev/input/event*` (evdev multitouch protocol B). Keys, media keys and the mouse wheel are sent through virtual `uinput` devices. A tiny local web server serves the settings page.
-- **Shared:** the settings, the touchpad geometry and the whole gesture engine are the same code on both systems.
+- **macOS:** fingers come from the private `MultitouchSupport` framework. Event taps hide edge clicks, and hold the pointer only while a slide runs. Keys are `CGEvent`s; volume, brightness and media keys are the events Apple's own keyboards send. The settings page is the one Linux uses.
+- **Shared:** the settings, the touchpad geometry and the whole gesture engine are the same code on every system.
 
 No network access, no telemetry. Margin only reads the touchpad and writes your settings and a small log file.
 
@@ -366,7 +406,15 @@ On Linux, `tools/linux-e2e.py` runs the real daemon against a **fake touchpad** 
 cargo build --release && sudo python3 tools/linux-e2e.py target/release/margin
 ```
 
-Everything runs on one thread per program (Windows: one message loop; Linux: one `poll` loop). The gesture logic has no OS calls in it, so it is unit-tested without a touchpad.
+On a Mac, `scripts/build-mac.sh` builds `dist/Margin.app`, and `tools/mac-e2e.py` plays finger movements through it and checks the events that come out. It presses keys and moves the pointer, and Terminal needs the Accessibility permission:
+
+```sh
+scripts/build-mac.sh
+swiftc -O tools/mac-events.swift -o /tmp/mac-events
+python3 tools/mac-e2e.py dist/Margin.app/Contents/MacOS/margin /tmp/mac-events
+```
+
+The gestures run on one thread per program (Windows: one message loop; Linux: one `poll` loop; macOS: the main run loop). The gesture logic has no OS calls in it, so it is unit-tested without a touchpad.
 
 | Module | Role |
 | --- | --- |
@@ -375,9 +423,11 @@ Everything runs on one thread per program (Windows: one message loop; Linux: one
 | `keys.rs` | shortcut parsing and key codes; `SendInput` on Windows |
 | `touchpad/evdev.rs`, `touchpad/tracker.rs` | evdev event parser (pure, tested on every OS); fingers and button state |
 | `touchpad/raw.rs`, `hook.rs`, `brightness.rs`, `hud.rs`, `tray.rs`, `ui/`, `app.rs`, ... | Windows: Raw Input, mouse hook, WMI, on-screen display, tray, settings window |
-| `linux/` | Linux: device discovery, daemon loop, uinput output, corner actions, settings web server and page |
+| `linux/` | Linux: device discovery, daemon loop, uinput output, corner actions |
+| `macos/` | macOS: trackpad, event taps, key output, corner actions, menu bar icon, start at login |
+| `web.rs`, `settings.html` | Linux and macOS: settings web server and page |
 
-`build.rs` embeds the Windows manifest (per-monitor DPI, visual styles), version info and an icon generated from the same drawing code the tray uses. A [GitHub Actions workflow](.github/workflows/build.yml) tests on Linux and Windows for every push and pull request. When `version` in `Cargo.toml` changes on `main`, it also builds the release binaries (including Linux arm64), tags the version and publishes the release.
+`build.rs` embeds the Windows manifest (per-monitor DPI, visual styles), version info and an icon generated from the same drawing code the tray uses. A [GitHub Actions workflow](.github/workflows/build.yml) tests on Linux, Windows and macOS for every push and pull request. When `version` in `Cargo.toml` changes on `main`, it also builds the release binaries (including Linux arm64), tags the version and publishes the release.
 
 Versions up to 0.2.1 were written in C# on .NET 8. That code is still in the git history and in the [v0.2.1 tag](../../tree/v0.2.1); the Rust version reads and writes the same `settings.json`.
 
@@ -385,7 +435,7 @@ Versions up to 0.2.1 were written in C# on .NET 8. That code is still in the git
 
 Margin is not the only app that uses touchpad edges. If it doesn't fit your needs, these are worth a look:
 
-- [Brim](https://github.com/joelgjojo/brim): edge controls for the Mac trackpad, with a Windows beta.
+- [Brim](https://github.com/joelgjojo/brim): edge controls for the Mac trackpad, with a Windows beta. Margin's Mac version learnt a lot about macOS from it, and from [Kinara](https://github.com/0x1p0/kinara) and [EdgePad](https://github.com/forkiron/EdgePad).
 - [EdgeSlide](https://github.com/puttingpixelstogether-ops/edgeslide): Windows tray app that turns the left and right touchpad edges into brightness and volume sliders.
 
 ## Code signing policy

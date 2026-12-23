@@ -13,6 +13,14 @@ use super::sys::*;
 pub struct Frame {
     pub device: usize,
     pub fingers: Vec<(i32, f32, f32)>,
+    /// When it arrived. The main thread may get to it later, and speed must not depend on that.
+    pub at: u64,
+}
+
+impl Frame {
+    pub fn now(device: usize, fingers: Vec<(i32, f32, f32)>) -> Frame {
+        Frame { device, fingers, at: crate::now_ms() }
+    }
 }
 
 static QUEUE: Mutex<Vec<Frame>> = Mutex::new(Vec::new());
@@ -80,11 +88,11 @@ extern "C" fn on_touches(device: MTDevice, touches: *const MTTouch, count: c_int
             if !fingers.is_empty() {
                 NONSENSE.store(0, Ordering::Relaxed);
             }
-            push(Frame { device: device as usize, fingers });
+            push(Frame::now(device as usize, fingers));
         }
         None => {
             if NONSENSE.fetch_add(1, Ordering::Relaxed) == 0 {
-                push(Frame { device: device as usize, fingers: Vec::new() });
+                push(Frame::now(device as usize, Vec::new()));
             }
         }
     }
