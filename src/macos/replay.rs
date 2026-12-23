@@ -61,8 +61,9 @@ pub fn start(path: &str) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(1000)); // the app settles first
         let (began, mut planned) = (crate::now_ms(), 0);
         for (wait, step) in steps {
-            std::thread::sleep(Duration::from_millis(wait));
             planned += wait;
+            // towards the planned moment, so that sleeping too long once doesn't delay all the rest
+            std::thread::sleep(Duration::from_millis((began + planned).saturating_sub(crate::now_ms())));
             match step {
                 Step::Fingers(fingers) => touch::push(Frame::now(1, fingers)),
                 Step::Button(down) => {
