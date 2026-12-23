@@ -91,49 +91,42 @@ jobs:
         run: |
           swiftc -O tools/mac-events.swift -o "$RUNNER_TEMP/mac-events"
           python3 tools/mac-e2e.py dist/Margin.app/Contents/MacOS/margin "$RUNNER_TEMP/mac-events"
-      - name: install, open and remove it
+      - name: install, allow, forbid, update and remove it
         run: |
           export MARGIN_BASE_URL="file://$PWD/dist" MARGIN_APP_DIR="$RUNNER_TEMP/apps"
+          log="$HOME/Library/Application Support/Margin/margin.log"
+          running() { pgrep -fl Margin.app/Contents/MacOS/margin; }
+          wait_for() { for _ in $(seq 40); do grep -q "$1" "$log" 2>/dev/null && return; sleep 0.5; done; echo "never logged: $1"; cat "$log"; exit 1; }
+          # flips Margin's switch in System Settings; possible only because these Macs run without SIP
+          permission() { sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "update access set auth_value = $1 where service = 'kTCCServiceAccessibility' and client = 'io.github.arxhr007.margin'; select changes();" | grep -qx 1; sudo pkill -x tccd || true; }
+
           sh scripts/install.sh
-          sleep 8
-          pgrep -fl Margin.app/Contents/MacOS/margin
-          cat "$HOME/Library/Application Support/Margin/"*.log
-          screencapture -x dist/screen.png || true
-          sh scripts/install.sh   # again, over the running one
-          sleep 5
-          pgrep -fl Margin.app/Contents/MacOS/margin
-          echo "macOS's record of the permission (0 = asked for, not given):"
-          sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select service, client, auth_value from access where client like '%margin%'"
-          osascript -e 'tell application "Safari" to quit' || true; sleep 2; screencapture -x dist/screen2.png || true
-          /usr/bin/log show --last 40s --style compact --predicate 'subsystem == "com.apple.TCC" and eventMessage contains "margin"' | tail -25 | cut -c1-400
+          wait_for "state: NoPermission"
+          sleep 5; screencapture -x dist/screen-settings.png || true
+          osascript -e 'tell application "Safari" to quit' || true
+          sleep 2; screencapture -x dist/screen-prompt.png || true
+          permission 2
+          wait_for "event taps installed"
+          wait_for "state: NoTrackpad"   # these Macs have none
+          permission 0
+          wait_for "permission was taken away"
+          running
+          sh scripts/install.sh          # an update, over the running one
+          sleep 2; running
+          cat "$log"
           sh scripts/install.sh --uninstall
-          ! pgrep -fl Margin.app/Contents/MacOS/margin
+          if running; then exit 1; fi
           [ ! -e "$MARGIN_APP_DIR/Margin.app" ]
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: mac-screenshot
-          path: dist/screen*.png
+          name: mac-screenshots
+          path: dist/screen-*.png
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: mac
           path: dist/Margin-macos.zip*
-
-  repeat:
-    runs-on: macos-15
-    strategy: { fail-fast: false, matrix: { kind: [bare, app], n: [a, b] } }
-    steps:
-      - uses: actions/checkout@v4
-      - run: |
-          cargo build --release --locked; swiftc -O tools/mac-events.swift -o /tmp/mac-events
-          M=target/release/margin
-          if [ ${{ matrix.kind }} != bare ]; then
-            A=dist/Margin.app; mkdir -p $A/Contents/MacOS; cp $M $A/Contents/MacOS/; sed s/VERSION/1.0/ mac/Info.plist > $A/Contents/Info.plist
-            codesign --force --sign - $A; M=$A/Contents/MacOS/margin
-          fi
-          sed -i '' 's/^    print(("PASS/    print([l[13:] for l in all_logs if "playback" in l]); print(("PASS/' tools/mac-e2e.py
-          for i in 1 2 3 4 5 6 7 8 9 10; do python3 tools/mac-e2e.py $M /tmp/mac-events "two presses" | grep -v "control\|helper\|^$\|^\[\]" || true; done
 
   windows:
     name: build (windows x86_64)
@@ -226,7 +219,7 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - run: rm -f dist/screen*.png
+      - run: rm -f dist/screen-*.png
       - name: create the tag and release if needed, then upload the binaries
         env:
           GH_TOKEN: ${{ github.token }}
