@@ -20,7 +20,7 @@ mod brightness;
 mod hook;
 #[cfg(windows)]
 mod hud;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod icon_art;
 #[cfg(windows)]
 mod labels;
@@ -31,9 +31,17 @@ mod tray;
 #[cfg(windows)]
 mod ui;
 
-// Linux: evdev input, uinput key output, browser-based settings page.
+// Linux and macOS: the settings are a page in the browser.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod web;
+
+// Linux: evdev input, uinput key output.
 #[cfg(target_os = "linux")]
 mod linux;
+
+// macOS: MultitouchSupport input, event taps, menu bar icon.
+#[cfg(target_os = "macos")]
+mod macos;
 
 /// Milliseconds since the program started; the engine's clock.
 pub fn now_ms() -> u64 {
@@ -48,8 +56,10 @@ fn main() {
     windows_main();
     #[cfg(target_os = "linux")]
     linux::main();
-    #[cfg(not(any(windows, target_os = "linux")))]
-    eprintln!("Margin supports Windows and Linux only.");
+    #[cfg(target_os = "macos")]
+    macos::main();
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    eprintln!("Margin supports Windows, macOS and Linux only.");
 }
 
 #[cfg(windows)]

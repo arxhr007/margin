@@ -1,6 +1,6 @@
-//! `margin settings`: a small local web server that serves the settings page and reads/writes
-//! settings.json. It only listens on 127.0.0.1 and every request needs a random key that is part of
-//! the printed link, so other programs and web pages cannot change your settings.
+//! The settings page on Linux and macOS: a small local web server that serves the page and reads/writes
+//! settings.json (`margin settings`, or Settings in the Mac menu). It only listens on 127.0.0.1 and every request needs a random key that is part of
+//! the link, so other programs and web pages cannot change your settings.
 
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -39,7 +39,8 @@ pub fn run(args: &[String]) {
     let url = format!("http://127.0.0.1:{port}/?t={token}");
     println!("Margin settings are open at:\n  {url}\nPress Ctrl+C here when you are done.");
     if open_browser {
-        let _ = std::process::Command::new("xdg-open")
+        let opener = if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" };
+        let _ = std::process::Command::new(opener)
             .arg(&url)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -47,10 +48,30 @@ pub fn run(args: &[String]) {
             .spawn();
     }
 
+    serve(listener, token, port);
+}
+
+fn serve(listener: TcpListener, token: String, port: u16) {
     let ctx = Context { token, port, store: &DiskStore };
     for stream in listener.incoming().flatten() {
         let _ = handle(stream, &ctx);
     }
+}
+
+/// Serves the page from a thread of this program, started on the first call. Returns the link to it.
+#[cfg(target_os = "macos")]
+pub fn background() -> io::Result<String> {
+    static LINK: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    let mut link = LINK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(link) = &*link {
+        return Ok(link.clone());
+    }
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let port = listener.local_addr()?.port();
+    let token = random_token();
+    let url = format!("http://127.0.0.1:{port}/?t={token}");
+    std::thread::spawn(move || serve(listener, token, port));
+    Ok(link.insert(url).clone())
 }
 
 /// 128 random bits as hex, from the kernel.
@@ -58,7 +79,7 @@ fn random_token() -> String {
     let mut bytes = [0u8; 16];
     let ok = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).is_ok();
     if !ok {
-        // /dev/urandom is always there on Linux; this only guards against a broken sandbox
+        // /dev/urandom is always there; this only guards against a broken sandbox
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         bytes = (t.as_nanos() ^ ((std::process::id() as u128) << 64)).to_le_bytes();
     }
@@ -154,9 +175,9 @@ pub fn route(req: &Request, ctx: &Context) -> Response {
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/") | ("GET", "/index.html") => {
             if !authorised_page {
-                return text(403, "open the link that `margin settings` printed (it contains a key)");
+                return text(403, "open this page from Margin: `margin settings`, or Settings in its menu on a Mac (the link contains a key)");
             }
-            reply(200, "text/html; charset=utf-8", PAGE)
+            reply(200, "text/html; charset=utf-8", PAGE.replace("{{os}}", std::env::consts::OS))
         }
         ("GET", "/api/settings") => {
             if !authorised_api {
@@ -306,7 +327,9 @@ mod tests {
         let ok = route(&req("GET", "/", "t=secret", &[], ""), &ctx(&store));
         assert_eq!(ok.status, 200);
         assert!(ok.content_type.starts_with("text/html"));
-        assert!(String::from_utf8_lossy(&ok.body).contains("Margin"));
+        let page = String::from_utf8_lossy(&ok.body);
+        assert!(page.contains("Margin"));
+        assert!(page.contains(&format!("const MAC = \"{}\" === \"macos\"", std::env::consts::OS)), "the page knows which system it is on");
     }
 
     #[test]

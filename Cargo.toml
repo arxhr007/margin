@@ -2,7 +2,7 @@
 name = "margin"
 version = "0.8.1"
 edition = "2021"
-description = "Assign controls to the edges and corners of your touchpad (Windows and Linux)"
+description = "Assign controls to the edges and corners of your touchpad (Windows, macOS and Linux)"
 license = "MIT"
 
 [dependencies]
@@ -12,6 +12,33 @@ indexmap = { version = "2", features = ["serde"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSNotification", "NSObject", "NSString", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSApplication",
+    "NSBitmapImageRep",
+    "NSButton",
+    "NSCell",
+    "NSControl",
+    "NSEvent",
+    "NSGraphics",
+    "NSGraphicsContext",
+    "NSImage",
+    "NSImageRep",
+    "NSMenu",
+    "NSMenuItem",
+    "NSResponder",
+    "NSStatusBar",
+    "NSStatusBarButton",
+    "NSStatusItem",
+    "NSView",
+    "NSWorkspace",
+    "objc2-core-foundation",
+    "objc2-core-graphics",
+] }
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.58"

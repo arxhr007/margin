@@ -66,6 +66,35 @@ jobs:
       - uses: actions/checkout@v4
       - run: cargo test --locked
 
+  # The Mac app is a beta, so nothing waits for this job but the Mac part of a release.
+  mac:
+    name: test and build (mac)
+    needs: plan
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: cargo test --locked
+      - name: build Margin.app
+        run: scripts/build-mac.sh
+      - name: play finger movements through the app
+        run: |
+          swiftc -O tools/mac-events.swift -o "$RUNNER_TEMP/mac-events"
+          python3 tools/mac-e2e.py dist/Margin.app/Contents/MacOS/margin "$RUNNER_TEMP/mac-events"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: dist/Margin-macos.zip*
+
+  probe:
+    runs-on: macos-15
+    steps:
+      - run: |
+          csrutil status; sw_vers
+          sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select service,client,auth_value from access" | head -40
+          grep -E "NX_KEYTYPE_(SOUND|BRIGHT|MUTE|PLAY|NEXT|PREV|FAST|REWIND)" "$(xcrun --show-sdk-path)/System/Library/Frameworks/IOKit.framework/Headers/hidsystem/ev_keymap.h"
+          ls /System/Applications/Utilities | grep -i screen
+
   windows:
     name: build (windows x86_64)
     needs: [plan, test]

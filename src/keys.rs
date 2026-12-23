@@ -61,9 +61,11 @@ pub fn key_code(name: &str) -> Option<u16> {
     NAMED.iter().find(|(n, _)| *n == lower).map(|&(_, vk)| vk)
 }
 
-/// Modifier name -> virtual key (`cmd` maps to Ctrl and `opt` to Alt, for configs shared with the Mac app).
+/// Modifier name -> virtual key. `opt` is Alt. `cmd` is the Command key on a Mac, which `WIN` stands for
+/// there, and Ctrl elsewhere, so a settings file taken from a Mac still does what it says.
 pub fn modifier_code(name: &str) -> Option<u16> {
     match name.to_lowercase().as_str() {
+        "cmd" | "command" if cfg!(target_os = "macos") => Some(WIN),
         "ctrl" | "control" | "cmd" | "command" => Some(CTRL),
         "shift" => Some(SHIFT),
         "alt" | "opt" | "option" => Some(ALT),
@@ -144,7 +146,8 @@ mod tests {
         assert_eq!(parse_shortcut("alt+shift+tab"), Some((TAB, vec![ALT, SHIFT])));
         assert_eq!(parse_shortcut("Ctrl + Shift + Esc"), Some((0x1B, vec![CTRL, SHIFT])));
         assert_eq!(parse_shortcut("Win+Ctrl+Right"), Some((RIGHT, vec![WIN, CTRL])));
-        assert_eq!(parse_shortcut("cmd+shift+5"), Some((b'5' as u16, vec![CTRL, SHIFT])));
+        let cmd = if cfg!(target_os = "macos") { WIN } else { CTRL };
+        assert_eq!(parse_shortcut("cmd+shift+5"), Some((b'5' as u16, vec![cmd, SHIFT])));
         assert_eq!(parse_shortcut("F11"), Some((0x7A, vec![])));
         assert_eq!(parse_shortcut("Ctrl+PageDown"), Some((0x22, vec![CTRL])));
         assert_eq!(parse_shortcut("Meta+D"), Some((b'D' as u16, vec![WIN])), "the Linux page accepts Meta");
