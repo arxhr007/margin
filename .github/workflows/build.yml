@@ -96,19 +96,19 @@ jobs:
           export MARGIN_BASE_URL="file://$PWD/dist" MARGIN_APP_DIR="$RUNNER_TEMP/apps"
           log="$HOME/Library/Application Support/Margin/margin.log"
           running() { pgrep -fl Margin.app/Contents/MacOS/margin; }
-          wait_for() { for _ in $(seq 40); do grep -q "$1" "$log" 2>/dev/null && return; sleep 0.5; done; echo "never logged: $1"; cat "$log"; sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select client, auth_value, auth_reason, length(csreq) from access where client like '%margin%'"; pgrep -l tccd; pkill -f MacOS/margin; sleep 2; echo "--- after a fresh start:"; open "$MARGIN_APP_DIR/Margin.app" --args --diag; sleep 6; tail -8 "$log"; exit 1; }
-          # flips Margin's switch in System Settings; possible only because these Macs run without SIP
-          permission() { sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "update access set auth_value = $1 where service = 'kTCCServiceAccessibility' and client = 'io.github.arxhr007.margin'; select changes();" | grep -qx 1; sudo pkill -x tccd || true; }
+          wait_for() { for _ in $(seq 40); do grep -q "$1" "$log" 2>/dev/null && return; sleep 0.5; done; echo "never logged: $1"; cat "$log"; exit 1; }
+          # turns on Margin's switch in System Settings; possible only because these Macs run without SIP
+          allow() { sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "update access set auth_value = 2 where service = 'kTCCServiceAccessibility' and client = 'io.github.arxhr007.margin'; select changes();" | grep -qx 1; }
 
           sh scripts/install.sh
           wait_for "state: NoPermission"
           sleep 5; screencapture -x dist/screen-settings.png || true
           osascript -e 'tell application "Safari" to quit' || true
           sleep 2; screencapture -x dist/screen-prompt.png || true
-          permission 2
+          allow
           wait_for "event taps installed"
           wait_for "state: NoTrackpad"   # these Macs have none
-          permission 0
+          tccutil reset Accessibility io.github.arxhr007.margin
           wait_for "permission was taken away"
           running
           sh scripts/install.sh          # an update, over the running one
