@@ -68,8 +68,12 @@ jobs:
 
   # The Mac app is a beta: a release goes out without it when these two jobs fail.
   mac-test:
-    name: test (mac)
-    runs-on: macos-15
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, macos-26]
     steps:
       - uses: actions/checkout@v4
       - run: cargo test --locked
