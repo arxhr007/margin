@@ -117,15 +117,16 @@ extern "C" fn pass(_: Ref, _: u32, event: Ref, _: *mut c_void) -> Ref {
     event
 }
 
-/// Whether macOS lets Margin filter clicks right now. AXIsProcessTrusted answers from memory and can be
-/// out of date both ways (the Kinara project saw it say yes for minutes after the permission was taken
-/// away), so this creates an event tap and throws it away. Not to be called inside a tap.
+/// Whether macOS lets Margin filter clicks right now. AXIsProcessTrusted can go on saying yes for
+/// minutes after the permission was taken away (seen by the Kinara project on macOS 27), so this also
+/// creates an event tap and throws it away: macOS refuses that at once. Not to be called inside a tap.
 pub fn access_is_live() -> bool {
     // SAFETY: plain calls; the probe tap is invalidated and released before returning.
     unsafe {
-        let trusted = AXIsProcessTrusted() != 0;
+        if AXIsProcessTrusted() == 0 {
+            return false;
+        }
         let probe = CGEventTapCreate(SESSION_EVENT_TAP, 1, 0, mask(&[RIGHT_UP]), pass, std::ptr::null_mut());
-        crate::debug!("access: trusted {trusted}, tap {}", !probe.is_null());
         if probe.is_null() {
             return false;
         }

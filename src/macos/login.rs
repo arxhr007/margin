@@ -9,7 +9,7 @@ fn plist() -> Option<PathBuf> {
 }
 
 /// The Margin.app this program runs from; None when it runs as a bare binary.
-fn bundle() -> Option<PathBuf> {
+pub fn bundle() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(PathBuf::from)
 }

@@ -8,6 +8,7 @@ mod login;
 mod menu;
 mod output;
 mod replay;
+mod restart;
 mod sys;
 mod taps;
 mod touch;
@@ -30,13 +31,14 @@ To log every touch with Margin's own permission: open -a Margin --args --diag";
 
 pub fn main() {
     // old versions of macOS add "-psn_..." when an app is double-clicked
-    let args: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with("-psn")).collect();
+    let args: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with("-psn") && a != restart::RESTARTED).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words[..] {
         [] | ["run"] => run(false, None),
         ["--diag"] | ["diag"] => run(true, None),
         ["--replay", file] => run(true, Some(file)),
         ["settings" | "ui", ..] => crate::web::run(&args[1..]),
+        [restart::CHECK] => std::process::exit(if sys::access_is_live() { 0 } else { 1 }),
         ["config-path"] => println!("{}", crate::settings::file_path().display()),
         ["--version" | "-V" | "version"] => println!("margin {}", env!("CARGO_PKG_VERSION")),
         ["--help" | "-h" | "help"] => println!("{HELP}"),

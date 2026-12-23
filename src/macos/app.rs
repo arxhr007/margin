@@ -9,7 +9,7 @@ use super::output::{fine_modifiers_held, Output};
 use super::sys::*;
 use super::taps::Taps;
 use super::touch::{self, Trackpads};
-use super::{actions, menu};
+use super::{actions, menu, restart};
 use crate::engine::{Effect, Engine, Env, HOLD_MS, MOMENTUM_TICK_MS, MULTI_CLICK_MS};
 use crate::settings::{self, Section, SectionSettings, Settings, SlideAction};
 use crate::touchpad::tracker::TouchTracker;
@@ -503,6 +503,8 @@ impl App {
         if self.taps.is_none() {
             if !self.unsupported && access_is_live() {
                 self.start_input();
+            } else if self.checks % 4 == 0 {
+                restart::if_a_fresh_start_would_help();
             }
         } else if self.checks % 3 == 0 && !access_is_live() {
             crate::log::info("the Accessibility permission was taken away");
