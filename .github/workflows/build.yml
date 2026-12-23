@@ -100,8 +100,12 @@ jobs:
           cat "$HOME/Library/Application Support/Margin/"*.log
           screencapture -x dist/screen.png || true
           sh scripts/install.sh   # again, over the running one
-          sleep 2
+          sleep 5
           pgrep -fl Margin.app/Contents/MacOS/margin
+          echo "macOS's record of the permission (0 = asked for, not given):"
+          sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select service, client, auth_value from access where client like '%margin%'"
+          osascript -e 'tell application "Safari" to quit' || true; sleep 2; screencapture -x dist/screen2.png || true
+          /usr/bin/log show --last 40s --style compact --predicate 'subsystem == "com.apple.TCC" and eventMessage contains "margin"' | tail -25 | cut -c1-400
           sh scripts/install.sh --uninstall
           ! pgrep -fl Margin.app/Contents/MacOS/margin
           [ ! -e "$MARGIN_APP_DIR/Margin.app" ]
@@ -109,7 +113,7 @@ jobs:
         if: always()
         with:
           name: mac-screenshot
-          path: dist/screen.png
+          path: dist/screen*.png
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
@@ -222,7 +226,7 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - run: rm -f dist/screen.png
+      - run: rm -f dist/screen*.png
       - name: create the tag and release if needed, then upload the binaries
         env:
           GH_TOKEN: ${{ github.token }}

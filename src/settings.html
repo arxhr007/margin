@@ -30,6 +30,13 @@
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
   .row { display: flex; flex-wrap: wrap; gap: 14px 24px; align-items: center; }
   label.inline { display: inline-flex; gap: 8px; align-items: center; }
+  /* Safari draws the "some of them" state of a checkbox white on white */
+  label.inline input:indeterminate { appearance: none; -webkit-appearance: none; width: 14px; height: 14px; margin: 2px 3px; border-radius: 3px; flex: none;
+    background: linear-gradient(#fff, #fff) center / 8px 2px no-repeat #2f74c0; }
+  label.inline input:indeterminate:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #allow { background: var(--bad); }
+  #allow p { margin: 0 0 6px; }
+  #allow a { color: inherit; font-weight: 600; }
   /* the on/off switch: larger than the other controls, green when on */
   label.switch { display: inline-flex; gap: 10px; align-items: center; font-size: 1.2rem; font-weight: 650; color: var(--muted); cursor: pointer; }
   label.switch.on { color: var(--on-text); }
@@ -67,6 +74,11 @@
 <body>
 <header><h1>Margin</h1><span id="status">Loading…</span></header>
 <main>
+  <section class="card" id="allow" hidden>
+    <p><strong>Margin needs your permission before it can do anything.</strong></p>
+    <p>In System Settings, open Privacy &amp; Security, then Accessibility, and turn on Margin. This message goes away once it works.</p>
+    <a href="x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility">Open System Settings</a>
+  </section>
   <section class="card">
     <div class="row">
       <label class="switch" id="enabledLabel"><input type="checkbox" role="switch" id="enabled"> <span id="enabledText">Margin is on</span></label>
@@ -327,6 +339,14 @@ function showAllClick() {
   box.indeterminate = n > 0 && n < CLICK_KEYS.length;
 }
 if (MAC) {
+  const checkAllowed = async () => {
+    try {
+      const r = await fetch("/api/info", { headers: { "X-Margin-Token": TOKEN } });
+      if (r.ok) $("#allow").hidden = (await r.json()).allowed !== false;
+    } catch { /* Margin quit: saving says so */ }
+  };
+  checkAllowed();
+  setInterval(() => { if (!document.hidden) checkAllowed(); }, 2000);
   $("#allClickText").textContent = "Every edge and corner needs a click (untick: a touch is enough)";
   $("#intro").textContent = "A slide starts by bringing a finger in from the laptop body onto the edge, and the pointer stays still while you slide. An edge or corner that needs a click reacts to a press only, and apps don't see that press. Click a section on the map to change it. Changes are saved and applied automatically.";
 }

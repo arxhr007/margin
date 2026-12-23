@@ -295,6 +295,7 @@ impl App {
         if self.state != Some(now) {
             crate::log::info(format!("state: {now:?}"));
             self.state = Some(now);
+            crate::web::ALLOWED.store(now != State::NoPermission, Ordering::Relaxed);
             menu::show(now, self.settings.enabled);
         }
     }

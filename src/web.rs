@@ -51,6 +51,9 @@ pub fn run(args: &[String]) {
     serve(listener, token, port);
 }
 
+/// False while a Mac hasn't given Margin the Accessibility permission: the page then says what to do.
+pub static ALLOWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 fn serve(listener: TcpListener, token: String, port: u16) {
     let ctx = Context { token, port, store: &DiskStore };
     for stream in listener.incoming().flatten() {
@@ -208,9 +211,10 @@ pub fn route(req: &Request, ctx: &Context) -> Response {
                 return text(403, "missing key");
             }
             let json = format!(
-                "{{\"version\":\"{}\",\"configPath\":{}}}",
+                "{{\"version\":\"{}\",\"configPath\":{},\"allowed\":{}}}",
                 env!("CARGO_PKG_VERSION"),
-                serde_json::to_string(&settings::file_path().display().to_string()).unwrap_or_default()
+                serde_json::to_string(&settings::file_path().display().to_string()).unwrap_or_default(),
+                ALLOWED.load(std::sync::atomic::Ordering::Relaxed)
             );
             reply(200, "application/json", json)
         }
