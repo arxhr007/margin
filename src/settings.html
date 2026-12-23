@@ -30,6 +30,13 @@
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
   .row { display: flex; flex-wrap: wrap; gap: 14px 24px; align-items: center; }
   label.inline { display: inline-flex; gap: 8px; align-items: center; }
+  /* Safari draws the "some of them" state of a checkbox white on white */
+  label.inline input:indeterminate { appearance: none; -webkit-appearance: none; width: 14px; height: 14px; margin: 2px 3px; border-radius: 3px; flex: none;
+    background: linear-gradient(#fff, #fff) center / 8px 2px no-repeat #2f74c0; }
+  label.inline input:indeterminate:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #allow { background: var(--bad); }
+  #allow p { margin: 0 0 6px; }
+  #allow a { color: inherit; font-weight: 600; }
   /* the on/off switch: larger than the other controls, green when on */
   label.switch { display: inline-flex; gap: 10px; align-items: center; font-size: 1.2rem; font-weight: 650; color: var(--muted); cursor: pointer; }
   label.switch.on { color: var(--on-text); }
@@ -67,6 +74,11 @@
 <body>
 <header><h1>Margin</h1><span id="status">Loading…</span></header>
 <main>
+  <section class="card" id="allow" hidden>
+    <p><strong>Margin needs your permission before it can do anything.</strong></p>
+    <p>In System Settings, open Privacy &amp; Security, then Accessibility, and turn on Margin. This message goes away once it works.</p>
+    <a href="x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility">Open System Settings</a>
+  </section>
   <section class="card">
     <div class="row">
       <label class="switch" id="enabledLabel"><input type="checkbox" role="switch" id="enabled"> <span id="enabledText">Margin is on</span></label>
@@ -75,10 +87,10 @@
       </label>
       <label class="inline">Edge size <input type="range" id="edgeDepth" min="5" max="25"> <span id="edgeVal" class="note"></span></label>
       <label class="inline">Corner size <input type="range" id="cornerSize" min="8" max="30"> <span id="cornerVal" class="note"></span></label>
-      <label class="inline"><input type="checkbox" id="allClick"> Every corner needs a click (untick: a tap is enough)</label>
+      <label class="inline"><input type="checkbox" id="allClick"> <span id="allClickText">Every corner needs a click (untick: a tap is enough)</span></label>
     </div>
-    <p class="hint">On Linux, a slide starts by bringing a finger in from the laptop body onto the edge (no click). Corners need a click unless you untick "Needs a click" (then a tap is enough). Corner presses and taps also reach the app under the pointer, because Margin only listens to the touchpad. Click a section on the map to change it. Changes are saved and applied automatically.</p>
-    <p class="hint" id="apps-note" hidden>Per-app settings in this file are set up in the Windows version; on Linux the settings for all apps are used.</p>
+    <p class="hint" id="intro">On Linux, a slide starts by bringing a finger in from the laptop body onto the edge (no click). Corners need a click unless you untick "Needs a click" (then a tap is enough). Corner presses and taps also reach the app under the pointer, because Margin only listens to the touchpad. Click a section on the map to change it. Changes are saved and applied automatically.</p>
+    <p class="hint" id="apps-note" hidden>Per-app settings in this file are set up in the Windows version; here the settings for all apps are used.</p>
   </section>
   <div class="cols">
     <section class="card"><svg id="pad" viewBox="0 0 160 100" role="img" aria-label="Touchpad sections"></svg></section>
@@ -87,22 +99,32 @@
 </main>
 <script>
 "use strict";
+const MAC = "{{os}}" === "macos";
 const TOKEN = new URLSearchParams(location.search).get("t") || "";
 const SECTIONS = ["topLeft", "topRight", "bottomLeft", "bottomRight", "left", "right", "top", "bottom"];
 const NAMES = { left: "Left edge", right: "Right edge", top: "Top edge", bottom: "Bottom edge", topLeft: "Top-left corner", topRight: "Top-right corner", bottomLeft: "Bottom-left corner", bottomRight: "Bottom-right corner" };
 const SLIDES = [
   ["off", "Nothing (normal touchpad)", ""], ["volume", "Volume", "Volume"], ["brightness", "Screen brightness", "Brightness"],
-  ["seek", "Seek video / audio", "Seek"], ["zoom", "Zoom in / out", "Zoom"], ["tabs", "Switch windows (Alt+Tab)", "Windows"],
-  ["tracks", "Previous / next track", "Tracks"], ["desktops", "Switch virtual desktops (Ctrl+Super+arrows)", "Desktops"], ["custom", "Custom keys…", "Keys"], ["scroll", "Scroll (like a scroll bar)", "Scroll"],
+  ["seek", "Seek video / audio", "Seek"], ["zoom", "Zoom in / out", "Zoom"], ["tabs", MAC ? "Switch apps (Cmd+Tab)" : "Switch windows (Alt+Tab)", MAC ? "Apps" : "Windows"],
+  ["tracks", "Previous / next track", "Tracks"], ["desktops", MAC ? "Switch spaces (Ctrl+arrows)" : "Switch virtual desktops (Ctrl+Super+arrows)", MAC ? "Spaces" : "Desktops"], ["custom", "Custom keys…", "Keys"], ["scroll", "Scroll (like a scroll bar)", "Scroll"],
 ];
 const CLICKS = [
   ["none", "Nothing", ""], ["mute", "Mute / unmute", "Mute"], ["playPause", "Play / pause", "Play"], ["nextTrack", "Next track", "Next"],
-  ["prevTrack", "Previous track", "Prev"], ["screenshot", "Screenshot (Print Screen key)", "Snip"], ["taskView", "Overview (Super key)", "Overview"],
-  ["showDesktop", "Show desktop (Super+D)", "Desktop"], ["lock", "Lock the screen", "Lock"], ["notifications", "Notifications (Super+N)", "Notifs"],
-  ["app", "Run a program…", "App"], ["url", "Open a website…", "Url"], ["keys", "Press a shortcut…", "Keys"], ["command", "Run a command…", "Run"],
+  ["prevTrack", "Previous track", "Prev"], ["screenshot", MAC ? "Screenshot tools" : "Screenshot (Print Screen key)", "Snip"], ["taskView", MAC ? "Mission Control" : "Overview (Super key)", MAC ? "Mission" : "Overview"],
+  ["showDesktop", MAC ? "Show desktop" : "Show desktop (Super+D)", "Desktop"], ["lock", "Lock the screen", "Lock"], ["notifications", MAC ? "Notification Center (Fn+N)" : "Notifications (Super+N)", "Notifs"],
+  ["app", MAC ? "Open an app…" : "Run a program…", "App"], ["url", "Open a website…", "Url"], ["keys", "Press a shortcut…", "Keys"], ["command", "Run a command…", "Run"],
 ];
-const NEEDS_VALUE = { app: "e.g. firefox or /usr/bin/gimp", url: "e.g. https://youtube.com", keys: "e.g. Ctrl+Shift+Esc", command: "e.g. notify-send hello" };
-const PRESETS = [
+const NEEDS_VALUE = MAC
+  ? { app: "e.g. Safari or /Applications/VLC.app", url: "e.g. https://youtube.com", keys: "e.g. Cmd+Shift+4", command: "e.g. say hello" }
+  : { app: "e.g. firefox or /usr/bin/gimp", url: "e.g. https://youtube.com", keys: "e.g. Ctrl+Shift+Esc", command: "e.g. notify-send hello" };
+const PRESETS = MAC ? [
+  ["Cmd+Tab: switch apps", "Cmd+Tab", "Cmd+Shift+Tab", true],
+  ["Cmd+`: switch windows of the app", "Cmd+`", "Cmd+Shift+`", false],
+  ["Ctrl+Tab: switch tabs", "Ctrl+Tab", "Ctrl+Shift+Tab", false],
+  ["Page Up / Page Down: scroll", "PageUp", "PageDown", false],
+  ["Right / Left arrow", "Right", "Left", false],
+  ["Cmd+Shift+Z / Cmd+Z: redo / undo", "Cmd+Shift+Z", "Cmd+Z", false],
+] : [
   ["Alt+Tab: switch windows", "Alt+Tab", "Alt+Shift+Tab", true],
   ["Ctrl+Tab: switch browser tabs", "Ctrl+Tab", "Ctrl+Shift+Tab", false],
   ["Ctrl+PageDown / PageUp: next / previous tab", "Ctrl+PageDown", "Ctrl+PageUp", false],
@@ -235,7 +257,9 @@ function renderEditor() {
       h += `<div class="field"><span>${a} presses:</span><div class="keyrow"><input type="text" id="fwd" value="${esc(s.forward || "")}" spellcheck="false"><button data-rec="fwd">Record</button></div></div>`;
       h += `<div class="field"><span>${b} presses:</span><div class="keyrow"><input type="text" id="back" value="${esc(s.back || "")}" spellcheck="false"><button data-rec="back">Record</button></div></div>`;
       h += `<label class="inline"><input type="checkbox" id="hold"${s.holdModifiers ? " checked" : ""}> Hold shared modifiers while sliding</label>`;
-      h += `<p class="hint">Click Record, then press the keys. Your desktop keeps some combos (Alt+Tab, Super+…) to itself, so type those instead, like Alt+Tab or Ctrl+Super+Right. Each step of the slide presses the shortcut once. "Hold shared modifiers" keeps Alt down until you lift your finger, like holding Alt while pressing Tab.</p>`;
+      h += `<p class="hint">${MAC
+        ? `Click Record, then press the keys. macOS and your browser keep some combos (Cmd+Tab, Cmd+Q…) to themselves, so type those instead, like Cmd+Tab. Alt is the Option key. Each step of the slide presses the shortcut once. "Hold shared modifiers" keeps Cmd down until you lift your finger, like holding Cmd while pressing Tab.`
+        : `Click Record, then press the keys. Your desktop keeps some combos (Alt+Tab, Super+…) to itself, so type those instead, like Alt+Tab or Ctrl+Super+Right. Each step of the slide presses the shortcut once. "Hold shared modifiers" keeps Alt down until you lift your finger, like holding Alt while pressing Tab.`}</p>`;
     }
     const vertical = selected === "left" || selected === "right";
     const direction = s.slide === "scroll"
@@ -249,6 +273,7 @@ function renderEditor() {
       h += `<label class="inline"><input type="checkbox" id="momentum"${s.momentum !== false ? " checked" : ""}> Keep scrolling after a quick flick</label>`;
     }
     if (split) h += `<p class="hint">A slide keeps the action of the half it started in.</p>`;
+    if (MAC) h += `<label class="inline"><input type="checkbox" id="needsClick"${needsClick(selected) ? " checked" : ""}> Needs a click (press the edge, then slide without letting go)</label>`;
   } else {
     const click = needsClick(selected);
     h += `<label class="inline"><input type="checkbox" id="needsClick"${click ? " checked" : ""}> Needs a click (untick: a tap is enough)</label>`;
@@ -261,8 +286,8 @@ function renderEditor() {
       h += `</div>`;
     }
     h += click
-      ? `<p class="hint">This corner reacts only to a real press, never to a tap. Press and hold means keeping the touchpad pressed for half a second; on Linux the app under the pointer also sees that press. Untick "Needs a click" if your touchpad doesn't click here (many only click near the bottom).</p>`
-      : `<p class="hint">A tap is a quick touch that doesn't move away. Touch and hold means resting the finger still for half a second. On Linux the app under the pointer also sees the tap. Unused corners stay a normal touchpad.</p>`;
+      ? `<p class="hint">This corner reacts only to a real press, never to a tap. Press and hold means keeping the touchpad pressed for half a second${MAC ? `. Apps don't see the press.` : `; on Linux the app under the pointer also sees that press. Untick "Needs a click" if your touchpad doesn't click here (many only click near the bottom).`}</p>`
+      : `<p class="hint">A tap is a quick touch that doesn't move away. Touch and hold means resting the finger still for half a second. ${MAC ? "" : "On Linux the app under the pointer also sees the tap. "}Unused corners stay a normal touchpad.</p>`;
   }
   ed.innerHTML = h;
   ed.querySelectorAll("input.val").forEach(markBad);
@@ -295,20 +320,35 @@ async function save() {
 async function load() {
   try {
     const r = await fetch("/api/settings", { headers: { "X-Margin-Token": TOKEN } });
-    if (!r.ok) throw new Error(r.status === 403 ? "open this page with the link `margin settings` prints (it contains a one-time key)" : await r.text());
+    if (!r.ok) throw new Error(r.status === 403 ? (MAC ? "open this page from Margin's menu in the menu bar" : "open this page with the link `margin settings` prints (it contains a one-time key)") : await r.text());
     S = await r.json();
     status("Loaded.");
     renderAll();
   } catch (e) { status("Could not load settings: " + e.message, true); }
 }
 
-const CORNER_KEYS = [...CORNERS];
-// Corners need a click unless the section says otherwise (edges on Linux always slide in).
-function needsClick(k) { return section(k).needsClick !== false; }
+// The sections that can need a click: on Linux edges always slide in.
+const CLICK_KEYS = MAC ? SECTIONS : [...CORNERS];
+// Corners need a click unless the section says otherwise; edges follow `activation`.
+const clicksByDefault = k => isCorner(k) || S.activation === "press";
+function needsClick(k) { return section(k).needsClick ?? clicksByDefault(k); }
+function setNeedsClick(k, on) { if (on === clicksByDefault(k)) delete section(k).needsClick; else section(k).needsClick = on; }
 function showAllClick() {
-  const n = CORNER_KEYS.filter(needsClick).length, box = $("#allClick");
-  box.checked = n === CORNER_KEYS.length;
-  box.indeterminate = n > 0 && n < CORNER_KEYS.length;
+  const n = CLICK_KEYS.filter(needsClick).length, box = $("#allClick");
+  box.checked = n === CLICK_KEYS.length;
+  box.indeterminate = n > 0 && n < CLICK_KEYS.length;
+}
+if (MAC) {
+  const checkAllowed = async () => {
+    try {
+      const r = await fetch("/api/info", { headers: { "X-Margin-Token": TOKEN } });
+      if (r.ok) $("#allow").hidden = (await r.json()).allowed !== false;
+    } catch { /* Margin quit: saving says so */ }
+  };
+  checkAllowed();
+  setInterval(() => { if (!document.hidden) checkAllowed(); }, 2000);
+  $("#allClickText").textContent = "Every edge and corner needs a click (untick: a touch is enough)";
+  $("#intro").textContent = "A slide starts by bringing a finger in from the laptop body onto the edge, and the pointer stays still while you slide. An edge or corner that needs a click reacts to a press only, and apps don't see that press. Click a section on the map to change it. Changes are saved and applied automatically.";
 }
 
 function renderAll() {
@@ -322,9 +362,9 @@ function renderAll() {
 
 // ---- events ----
 $("#allClick").onchange = () => {
-  // ticked -> nothing needs a click; empty or mixed -> every corner does
-  const click = !CORNER_KEYS.every(needsClick);
-  for (const k of CORNER_KEYS) { if (click) delete section(k).needsClick; else section(k).needsClick = false; }
+  // ticked -> nothing needs a click; empty or mixed -> everything does
+  const click = !CLICK_KEYS.every(needsClick);
+  for (const k of CLICK_KEYS) setNeedsClick(k, click);
   showAllClick(); changed(); renderEditor();
 };
 $("#enabled").onchange = e => { S.enabled = e.target.checked; showEnabled(); changed(); };
@@ -355,8 +395,7 @@ $("#editor").addEventListener("change", e => {
   else if (t.id === "reverse") { if (t.checked) s.reverse = true; else delete s.reverse; changed(); renderEditor(); }
   else if (t.id === "momentum") { if (t.checked) delete s.momentum; else s.momentum = false; changed(); }
   else if (t.id === "needsClick") {
-    const c = section(selected);
-    if (t.checked) delete c.needsClick; else c.needsClick = false;
+    setNeedsClick(selected, t.checked);
     showAllClick(); changed(); renderEditor();
   }
   else if (t.classList.contains("act")) {
@@ -402,7 +441,7 @@ document.addEventListener("keydown", e => {
   const name = keyName(e.code);
   if (!name) return;
   const parts = [];
-  if (e.ctrlKey) parts.push("Ctrl"); if (e.altKey) parts.push("Alt"); if (e.shiftKey) parts.push("Shift"); if (e.metaKey) parts.push("Win");
+  if (e.ctrlKey) parts.push("Ctrl"); if (e.altKey) parts.push("Alt"); if (e.shiftKey) parts.push("Shift"); if (e.metaKey) parts.push(MAC ? "Cmd" : "Win");
   parts.push(name);
   const input = recording;
   stopRecording();

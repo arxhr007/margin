@@ -9,17 +9,28 @@ By taking part you agree to follow the [code of conduct](CODE_OF_CONDUCT.md).
 [Open an issue](https://github.com/arxhr007/margin/issues/new) with:
 
 - **What you did and what happened**: which edge or corner, which action, what you expected.
-- **Your system**: Windows or Linux version, laptop model, and on Linux your desktop (GNOME, KDE…) and Wayland or X11.
+- **Your system**: Windows, Linux or macOS version, laptop model, and on Linux your desktop (GNOME, KDE…) and Wayland or X11.
 - **Diagnostic output**, which shows what Margin sees from your touchpad:
   - Windows: run `margin.exe --diag` from a terminal, reproduce the problem, and copy the output. Or tray menu → **Open log**.
   - Linux: `margin --diag` (stop the service first with `systemctl --user stop margin`), or `journalctl --user -u margin`.
-- **Your settings** if they matter: `%APPDATA%\Margin\settings.json` or `~/.config/margin/settings.json`. Remove anything private, such as app paths or commands.
+  - macOS: quit Margin, run `open -a Margin --args --diag`, reproduce the problem, then menu → **Open log**.
+- **Your settings** if they matter: `%APPDATA%\Margin\settings.json`, `~/.config/margin/settings.json` or `~/Library/Application Support/Margin/settings.json`. Remove anything private, such as app paths or commands.
 
-Check the [troubleshooting guide](https://arxhr007.github.io/margin/troubleshooting) first. "Nothing happens" is usually a touchpad that isn't a precision touchpad (Windows) or missing permissions (Linux).
+### Trying the Mac beta
+
+The Mac version has never been near a trackpad during development, so these answers help most:
+
+1. Which MacBook and macOS version? Does the menu say "Margin is on" after you allow it?
+2. Does a slide on each edge do what it should, in the right direction? Is the speed comfortable?
+3. Does the pointer stay still during a slide, and move normally right after it?
+4. Do corner presses work, and do apps ignore them? Do normal clicks and two-finger gestures still work everywhere else?
+5. Does it still work after the Mac slept, and with an external trackpad or Magic Mouse connected?
+
+Check the [troubleshooting guide](https://arxhr007.github.io/margin/troubleshooting) first. "Nothing happens" is usually a touchpad that isn't a precision touchpad (Windows) or missing permissions (Linux and macOS).
 
 ## Suggesting a feature
 
-Open an issue that describes what you want to do with the touchpad, not only the setting you have in mind. That keeps it easy to find a design that works on both Windows and Linux.
+Open an issue that describes what you want to do with the touchpad, not only the setting you have in mind. That keeps it easy to find a design that works on Windows, Linux and macOS.
 
 ## Security problems
 
@@ -56,7 +67,7 @@ The gesture logic (`engine.rs`) makes no OS calls, so most behaviour can be chan
 ### Before you open a pull request
 
 - **Keep it focused**: one fix or feature per pull request.
-- **Add or update tests** for engine, settings, geometry or parsing changes, and make sure `cargo test` passes. CI runs it on Windows and Linux.
+- **Add or update tests** for engine, settings, geometry or parsing changes, and make sure `cargo test` passes. CI runs it on Windows, Linux and macOS.
 - **Try it on a real touchpad** if you changed gestures, input or output, and say in the pull request what you tested on.
 - **Match the surrounding code style.** Don't reformat code you aren't changing; the code isn't `cargo fmt`-formatted throughout, and a reformat would bury the real change.
 - **Keep the promises**: no network access, no telemetry, no new runtime dependencies for users. Small additions to `Cargo.toml` are fine when they earn their place.

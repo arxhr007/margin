@@ -537,7 +537,7 @@ impl Settings {
 
 // ---------------------------------------------------------------- storage
 
-/// Windows: `%APPDATA%\Margin`. Elsewhere: `$XDG_CONFIG_HOME/margin` (default `~/.config/margin`).
+/// Windows: `%APPDATA%\Margin`. macOS: `~/Library/Application Support/Margin`. Elsewhere: `$XDG_CONFIG_HOME/margin` (default `~/.config/margin`).
 pub fn directory() -> PathBuf {
     #[cfg(windows)]
     {
@@ -546,7 +546,12 @@ pub fn directory() -> PathBuf {
             .unwrap_or_else(|| PathBuf::from("."));
         base.join("Margin")
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+        home.join("Library/Application Support/Margin")
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let base = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)

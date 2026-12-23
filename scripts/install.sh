@@ -1,5 +1,5 @@
 #!/bin/sh
-# Margin installer for Linux.
+# Margin installer for Linux and macOS.
 #
 #   curl -fsSL https://raw.githubusercontent.com/arxhr007/margin/main/scripts/install.sh | sh
 #
@@ -13,6 +13,10 @@
 #
 # What it does: downloads the static margin binary, checks its SHA-256, installs it, lets your user
 # use /dev/uinput and read touchpads (one sudo step), and starts Margin as a systemd user service.
+#
+# On a Mac it downloads Margin.app, checks its SHA-256, puts it in /Applications (or ~/Applications if
+# you can't write there; MARGIN_APP_DIR overrides both) and opens it. No sudo. --no-service and
+# --no-permissions do nothing there.
 
 set -eu
 
@@ -37,15 +41,87 @@ while [ $# -gt 0 ]; do
     --no-service) SERVICE=0 ;;
     --no-permissions) PERMISSIONS=0 ;;
     --version) shift; [ $# -gt 0 ] || die "--version needs a value"; VERSION="$1" ;;
-    -h|--help) sed -n '2,16p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,20p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option: $1" ;;
   esac
   shift
 done
 
-[ "$(uname -s)" = "Linux" ] || die "this installer is for Linux (Windows: see the README for the PowerShell one-liner)"
-
 have() { command -v "$1" >/dev/null 2>&1; }
+
+if [ -n "${MARGIN_BASE_URL:-}" ]; then
+  BASE="$MARGIN_BASE_URL"
+elif [ -n "$VERSION" ]; then
+  BASE="https://github.com/$REPO/releases/download/$VERSION"
+else
+  BASE="https://github.com/$REPO/releases/latest/download"
+fi
+
+# ---------------------------------------------------------------- macOS
+if [ "$(uname -s)" = "Darwin" ]; then
+  BUNDLE_ID="io.github.arxhr007.margin"
+  AGENT="$HOME/Library/LaunchAgents/$BUNDLE_ID.plist"
+  if [ -n "${MARGIN_APP_DIR:-}" ]; then APPS="$MARGIN_APP_DIR"
+  elif [ -d "$HOME/Applications/Margin.app" ] || [ ! -w /Applications ]; then APPS="$HOME/Applications"
+  else APPS="/Applications"
+  fi
+  APP="$APPS/Margin.app"
+
+  quit_margin() {
+    pkill -f "$APP/Contents/MacOS/margin" 2>/dev/null || return 0
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      pgrep -f "$APP/Contents/MacOS/margin" >/dev/null || return 0
+      sleep 0.3
+    done
+    warn "Margin is still running; quit it from its menu"
+  }
+
+  if [ "$UNINSTALL" -eq 1 ]; then
+    say "Removing $APP ..."
+    quit_margin
+    rm -f "$AGENT"
+    rm -rf "$APP"
+    tccutil reset Accessibility "$BUNDLE_ID" >/dev/null 2>&1 || true
+    say "Done. Your settings in ~/Library/Application Support/Margin were left alone; delete that folder to remove them too."
+    exit 0
+  fi
+
+  [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 13 ] || die "Margin needs macOS 13 or later"
+  TMP="$(mktemp -d)"
+  trap 'rm -rf "$TMP"' EXIT INT TERM
+  ZIP="Margin-macos.zip"
+  say "Downloading $ZIP ..."
+  curl -fsSL "$BASE/$ZIP" -o "$TMP/$ZIP" || die "download failed: $BASE/$ZIP (is there a Mac build in that release?)"
+  curl -fsSL "$BASE/$ZIP.sha256" -o "$TMP/$ZIP.sha256" || die "download failed: $BASE/$ZIP.sha256"
+  (cd "$TMP" && shasum -a 256 -c "$ZIP.sha256" >/dev/null 2>&1) || die "checksum mismatch: the download is corrupt or has been tampered with"
+  say "Checksum OK."
+  ditto -x -k "$TMP/$ZIP" "$TMP"
+  "$TMP/Margin.app/Contents/MacOS/margin" --version >/dev/null || die "the downloaded app does not run on this Mac"
+
+  mkdir -p "$APPS"
+  if [ -d "$APP" ]; then
+    quit_margin
+    # The permission belongs to the app's signature. When the new one doesn't fit the old one, macOS
+    # would list Margin as allowed and still refuse it, so clear the old entry and let it ask again.
+    OLD="$(codesign -d -r- "$APP" 2>/dev/null | sed -n 's/^.*designated => //p')"
+    if [ -z "$OLD" ] || ! codesign --verify -R="$OLD" "$TMP/Margin.app" 2>/dev/null; then
+      tccutil reset Accessibility "$BUNDLE_ID" >/dev/null 2>&1 || true
+    fi
+    rm -rf "$APP"
+  fi
+  mv "$TMP/Margin.app" "$APP"
+  say "Installed $APP ($("$APP/Contents/MacOS/margin" --version))"
+  open "$APP"
+  say ""
+  say "Margin is running: look for its icon in the menu bar."
+  say "If macOS asks, allow it: System Settings > Privacy & Security > Accessibility > turn on Margin."
+  say "Margin needs that to send keys, hide edge clicks and hold the pointer still. It starts working within seconds."
+  say "To start it when you log in: Margin's menu > Start at login."
+  say "Uninstall:  curl -fsSL https://raw.githubusercontent.com/$REPO/main/scripts/install.sh | sh -s -- --uninstall"
+  exit 0
+fi
+
+[ "$(uname -s)" = "Linux" ] || die "this installer is for Linux and macOS (Windows: see the README for the PowerShell one-liner)"
 
 # ---- uninstall ----
 if [ "$UNINSTALL" -eq 1 ]; then
@@ -74,14 +150,6 @@ case "$(uname -m)" in
   *) die "unsupported CPU: $(uname -m) (prebuilt binaries are for x86_64 and aarch64; build from source with cargo)" ;;
 esac
 ASSET="margin-linux-$ARCH"
-
-if [ -n "${MARGIN_BASE_URL:-}" ]; then
-  BASE="$MARGIN_BASE_URL"
-elif [ -n "$VERSION" ]; then
-  BASE="https://github.com/$REPO/releases/download/$VERSION"
-else
-  BASE="https://github.com/$REPO/releases/latest/download"
-fi
 
 fetch() { # fetch URL DEST
   if have curl; then

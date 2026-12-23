@@ -66,6 +66,72 @@ jobs:
       - uses: actions/checkout@v4
       - run: cargo test --locked
 
+  # The Mac app is a beta: a release goes out without it when these two jobs fail.
+  mac-test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, macos-26]
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked
+
+  mac:
+    name: build and try (mac)
+    needs: plan
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: build Margin.app
+        env:
+          # only builds that people download are signed; see docs/signing.md
+          MACOS_CERT_P12: ${{ needs.plan.outputs.build == 'true' && secrets.MACOS_CERT_P12 || '' }}
+          MACOS_CERT_PASSWORD: ${{ needs.plan.outputs.build == 'true' && secrets.MACOS_CERT_PASSWORD || '' }}
+        run: scripts/build-mac.sh
+      - name: play finger movements through the app
+        run: |
+          swiftc -O tools/mac-events.swift -o "$RUNNER_TEMP/mac-events"
+          python3 tools/mac-e2e.py dist/Margin.app/Contents/MacOS/margin "$RUNNER_TEMP/mac-events"
+      - name: install, allow, forbid, update and remove it
+        run: |
+          export MARGIN_BASE_URL="file://$PWD/dist" MARGIN_APP_DIR="$RUNNER_TEMP/apps"
+          log="$HOME/Library/Application Support/Margin/margin.log"
+          running() { pgrep -fl Margin.app/Contents/MacOS/margin; }
+          wait_for() { for _ in $(seq 40); do grep -q "$1" "$log" 2>/dev/null && return; sleep 0.5; done; echo "never logged: $1"; cat "$log"; exit 1; }
+          # turns on Margin's switch in System Settings; possible only because these Macs run without SIP
+          allow() { sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "update access set auth_value = 2 where service = 'kTCCServiceAccessibility' and client = 'io.github.arxhr007.margin'; select changes();" | grep -qx 1; }
+
+          sh scripts/install.sh
+          wait_for "state: NoPermission"
+          sleep 5; screencapture -x dist/screen-settings.png || true
+          osascript -e 'tell application "Safari" to quit' || true
+          sleep 2; screencapture -x dist/screen-prompt.png || true
+          allow
+          wait_for "event taps installed"
+          wait_for "state: NoTrackpad"   # these Macs have none
+          tccutil reset Accessibility io.github.arxhr007.margin
+          wait_for "permission was taken away"
+          running
+          sh scripts/install.sh          # an update, over the running one
+          sleep 2; running
+          cat "$log"
+          sh scripts/install.sh --uninstall
+          if running; then exit 1; fi
+          [ ! -e "$MARGIN_APP_DIR/Margin.app" ]
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-screenshots
+          path: dist/screen-*.png
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: dist/Margin-macos.zip*
+
   windows:
     name: build (windows x86_64)
     needs: [plan, test]
@@ -147,7 +213,8 @@ jobs:
 
   release:
     name: publish the release
-    needs: [plan, windows, linux]
+    # the Mac jobs are only waited for: their result is not asked for below
+    needs: [plan, windows, linux, mac-test, mac]
     # the linux job counts as a success even when only arm64 failed (continue-on-error above)
     if: ${{ !cancelled() && needs.plan.outputs.release == 'true' && needs.windows.result == 'success' && needs.linux.result == 'success' }}
     runs-on: ubuntu-latest
@@ -156,6 +223,7 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - run: rm -f dist/screen-*.png
       - name: create the tag and release if needed, then upload the binaries
         env:
           GH_TOKEN: ${{ github.token }}
