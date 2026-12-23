@@ -136,7 +136,7 @@ extern "C" fn tick(_: Ref, _: *mut c_void) {
 }
 
 /// Something the main run loop does each time it is signalled. Lives as long as the process.
-pub fn run_loop_source(perform: extern "C" fn(*mut c_void)) -> Ref {
+fn run_loop_source(perform: extern "C" fn(*mut c_void)) -> Ref {
     // SAFETY: the context is copied by the call.
     unsafe {
         let mut context = SourceContext { version: 0, info: std::ptr::null_mut(), unused: [std::ptr::null(); 7], perform };
@@ -324,7 +324,11 @@ impl App {
 
     fn button_down(&mut self, release: u32, at: CGPoint) -> bool {
         self.read_frames(Some(at)); // the fingers behind this click may still be queued
-        let hide = self.engine.mouse_down(&self.tracker, &self.settings, &MacEnv::now());
+        self.press(release, MacEnv::now())
+    }
+
+    fn press(&mut self, release: u32, env: MacEnv) -> bool {
+        let hide = self.engine.mouse_down(&self.tracker, &self.settings, &env);
         if hide {
             crate::debug!("hide the click");
             self.swallowing = Some(release);
@@ -343,18 +347,17 @@ impl App {
         true
     }
 
-    /// A press or release from a recording.
-    pub fn replay_button(&mut self, down: bool) {
-        if down {
-            self.button_down(LEFT_UP, pointer());
-        } else {
-            self.button_up(LEFT_UP);
-        }
-    }
-
     /// `at`: where the pointer is, when that is known. Inside an event tap it has to be.
     fn read_frames(&mut self, at: Option<CGPoint>) {
         for frame in touch::take_frames() {
+            match frame.button {
+                Some(true) => _ = self.press(LEFT_UP, MacEnv(frame.at)),
+                Some(false) => _ = self.button_up(LEFT_UP),
+                None => {}
+            }
+            if frame.button.is_some() {
+                continue;
+            }
             // With two trackpads, the one touched first is in charge until all its fingers lift.
             if self.active.is_some_and(|a| a != frame.device) && self.tracker.count() > 0 {
                 continue;

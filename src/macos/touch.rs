@@ -15,11 +15,13 @@ pub struct Frame {
     pub fingers: Vec<(i32, f32, f32)>,
     /// When it arrived. The main thread may get to it later, and speed must not depend on that.
     pub at: u64,
+    /// In a recording: the button goes down or up at this moment, and the fingers stay as they are.
+    pub button: Option<bool>,
 }
 
 impl Frame {
     pub fn now(device: usize, fingers: Vec<(i32, f32, f32)>) -> Frame {
-        Frame { device, fingers, at: crate::now_ms() }
+        Frame { device, fingers, at: crate::now_ms(), button: None }
     }
 }
 

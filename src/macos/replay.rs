@@ -44,19 +44,9 @@ fn read(path: &str) -> Result<Vec<(u64, Step)>, String> {
         .collect()
 }
 
-/// Presses and releases waiting for the main thread.
-static BUTTONS: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
-
-extern "C" fn on_button(_: *mut std::ffi::c_void) {
-    for down in std::mem::take(&mut *BUTTONS.lock().unwrap()) {
-        super::app::with(|a| a.replay_button(down));
-    }
-}
-
 /// Starts playing on a thread of its own, and quits Margin a second after the last step.
 pub fn start(path: &str) -> Result<(), String> {
     let steps = read(path)?;
-    let source = super::app::run_loop_source(on_button) as usize;
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(1000)); // the app settles first
         let (began, mut planned) = (crate::now_ms(), 0);
@@ -66,10 +56,7 @@ pub fn start(path: &str) -> Result<(), String> {
             std::thread::sleep(Duration::from_millis((began + planned).saturating_sub(crate::now_ms())));
             match step {
                 Step::Fingers(fingers) => touch::push(Frame::now(1, fingers)),
-                Step::Button(down) => {
-                    BUTTONS.lock().unwrap().push(down);
-                    super::app::signal(source as super::sys::Ref);
-                }
+                Step::Button(down) => touch::push(Frame { button: Some(down), ..Frame::now(1, Vec::new()) }),
             }
         }
         crate::log::debug(format!("playback took {} ms, planned {planned}", crate::now_ms() - began));
