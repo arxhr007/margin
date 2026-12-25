@@ -21,7 +21,7 @@ use super::pad_view::{self, WM_PAD_CLICKED};
 use crate::app;
 use crate::keys;
 use crate::labels;
-use crate::settings::{self, AppProfile, ClickAction, Section, SectionSettings, Settings, SlideAction, Speed, CORNER_SLOTS, LONG_PRESS_SLOT};
+use crate::settings::{self, AppProfile, ClickAction, ClickSpec, Section, SectionSettings, Settings, SlideAction, Speed, CORNER_SLOTS, LONG_PRESS_SLOT};
 use crate::startup;
 
 // control ids
@@ -47,9 +47,11 @@ const ID_REVERSE: u16 = 210;
 const ID_MOMENTUM: u16 = 211;
 const ID_SPLIT: u16 = 212;
 const ID_HALF: u16 = 213;
+const ID_REPEAT: u16 = 214;
+const ID_TOUCHPAD: u16 = 215;
 
 const TIP_ALL_APPS: &str =
-    "Click a section on the touchpad to change it. Orange dots show your fingers. Hold Ctrl + Shift while sliding for fine steps.";
+    "Click a section of the touchpad, or a gesture below it, to change it. Orange dots show your fingers. Hold Ctrl + Shift while sliding for fine steps.";
 const ID_CORNER_BASE: u16 = 300; // + slot * 10: +0 combo, +1 value, +2 browse; slots 0-2 clicks, 3 hold
 
 const WM_REBUILD: u32 = WM_APP + 20;
@@ -273,8 +275,8 @@ fn create() {
 
         let dpi = GetDpiForWindow(hwnd).max(96);
         let scale = dpi as f32 / 96.0;
-        // size the window for a 900x580 client area at this DPI, centred on the screen
-        let mut want = RECT { left: 0, top: 0, right: px(900.0, scale), bottom: px(600.0, scale) };
+        // size the window for a 900x630 client area at this DPI, centred on the screen
+        let mut want = RECT { left: 0, top: 0, right: px(900.0, scale), bottom: px(630.0, scale) };
         let _ = AdjustWindowRectExForDpi(&mut want, WS_OVERLAPPEDWINDOW, false, WS_EX_CONTROLPARENT, dpi);
         let (ww, wh) = (want.right - want.left, want.bottom - want.top);
         let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
@@ -703,7 +705,9 @@ fn build_detail(section: Section) {
         c.register(check, false);
     }
     let first_editor_control = ui(|u| u.detail.len()).unwrap_or(0);
-    if section.is_corner() {
+    if section.is_gesture() {
+        build_gesture(&mut c, section, &st);
+    } else if section.is_corner() {
         build_corner(&mut c, section, &st);
     } else {
         build_edge(&mut c, section, &st);
@@ -735,11 +739,27 @@ fn build_edge(c: &mut Cursor, section: Section, st: &Settings) {
         c.gap(6.0);
         c.para("Sliding along this edge controls:", true, false, 4.0);
     }
+    build_slide_choice(c, section, &v);
+    let click = st.needs_click(section);
+    let how = if click {
+        "Rest a finger on the edge, press until the touchpad clicks, and slide without letting go."
+    } else {
+        "Bring your finger in from the laptop body onto this edge, then slide along it. No click needed."
+    };
+    c.check(ID_NEEDS_CLICK, "Needs a click", click, 4.0);
+    c.para(how, false, true, 6.0);
+    if split {
+        c.para("A slide keeps the action of the half it started in. \"Needs a click\" counts for the whole edge.", false, true, 6.0);
+    }
+}
+
+/// The action of an edge or a swipe, with everything that belongs to it.
+fn build_slide_choice(c: &mut Cursor, section: Section, v: &SectionSettings) {
     let labels_list: Vec<&str> = SlideAction::ALL.iter().map(|&a| labels::slide_long(a)).collect();
     c.combo(ID_SLIDE, &labels_list, v.slide as usize, 12.0);
 
     if v.slide == SlideAction::Custom {
-        build_custom_keys(c, section, &v);
+        build_custom_keys(c, section, v);
     } else if v.slide == SlideAction::Tabs {
         // "Switch tabs" is fixed to Alt+Tab; this is the way to other keys and the presets.
         c.para(
@@ -767,35 +787,62 @@ fn build_edge(c: &mut Cursor, section: Section, st: &Settings) {
     } else {
         "Slide right for forward / next, left for back / previous."
     };
-    let click = st.needs_click(section);
-    let how = if click {
-        "Rest a finger on the edge, press until the touchpad clicks, and slide without letting go."
-    } else {
-        "Bring your finger in from the laptop body onto this edge, then slide along it. No click needed."
-    };
-    c.para(direction, false, false, 6.0);
+    if !section.is_gesture() {
+        c.para(direction, false, false, 6.0);
+    } else if v.slide != SlideAction::Custom {
+        c.para(&direction.replace("Slide", "Swipe"), false, false, 6.0);
+    }
     if v.slide == SlideAction::Scroll {
         c.check(ID_REVERSE, "Reverse direction (natural scrolling)", v.reverse, 4.0);
         c.check(ID_MOMENTUM, "Keep scrolling after a quick flick", v.momentum != Some(false), 10.0);
     }
-    c.check(ID_NEEDS_CLICK, "Needs a click", click, 4.0);
-    c.para(how, false, true, 6.0);
-    if split {
-        c.para("A slide keeps the action of the half it started in. \"Needs a click\" counts for the whole edge.", false, true, 6.0);
+}
+
+/// The editor of a swipe or tap with several fingers.
+fn build_gesture(c: &mut Cursor, section: Section, st: &Settings) {
+    let v = st.section(section).clone();
+    if section.is_click() {
+        c.para("A quick tap with these fingers:", true, false, 4.0);
+        build_click_slot(c, &v, 0);
+        c.gap(10.0);
+        c.para("Touch the touchpad with all the fingers and lift them again, without pressing it down or moving them.", false, false, 6.0);
+    } else {
+        c.para("Swiping with these fingers controls:", true, false, 4.0);
+        build_slide_choice(c, section, &v);
+        let presses = matches!(v.slide, SlideAction::Tracks | SlideAction::Desktops | SlideAction::Custom);
+        if presses && !(v.slide == SlideAction::Custom && v.hold_modifiers) {
+            c.check(ID_REPEAT, "Repeat for as long as the fingers move", v.repeat, 4.0);
+        }
+    }
+    let n = Section::GESTURES.iter().position(|&s| s == section).map_or(3, |i| i / 3 + 3);
+    let note = if n == 5 {
+        "Works anywhere on the touchpad, if it can tell five fingers apart; some stop at three or four."
+    } else {
+        "Windows has its own three- and four-finger gestures. Set them to \"Nothing\", or both will react."
+    };
+    c.para(note, false, true, 6.0);
+    if n < 5 {
+        let button = make_child(c.parent, w!("BUTTON"), "Windows touchpad settings\u{2026}", BS_PUSHBUTTON | WS_TABSTOP.0, 0, ID_TOUCHPAD, c.font);
+        move_to(button, c.x, c.y, px(190.0, c.scale), px(28.0, c.scale));
+        c.register(button, false);
     }
 }
 
 fn build_custom_keys(c: &mut Cursor, section: Section, v: &crate::settings::SectionSettings) {
-    let (fwd, back) = if section.is_vertical() { ("Slide up", "Slide down") } else { ("Slide right", "Slide left") };
+    let gesture = section.is_gesture();
+    let slide = if gesture { "Swipe" } else { "Slide" };
+    let (fwd, back) = if section.is_vertical() { ("up", "down") } else { ("right", "left") };
 
-    c.para("Preset:", false, false, 2.0);
+    if !gesture {
+        c.para("Preset:", false, false, 2.0);
+    }
     let mut items: Vec<&str> = vec!["Choose a preset\u{2026}"];
     items.extend(KEY_PRESETS.iter().map(|p| p.0));
     c.combo(ID_PRESET, &items, 0, 8.0);
 
-    c.para(&format!("{fwd} presses:"), false, false, 2.0);
+    c.para(&format!("{slide} {fwd} presses:"), false, false, 2.0);
     let (fwd_box, _) = c.edit_row(ID_FWD_BOX, v.forward.as_deref().unwrap_or(""), Some((ID_FWD_REC, "Record")), true, 6.0);
-    c.para(&format!("{back} presses:"), false, false, 2.0);
+    c.para(&format!("{slide} {back} presses:"), false, false, 2.0);
     let (back_box, _) = c.edit_row(ID_BACK_BOX, v.back.as_deref().unwrap_or(""), Some((ID_BACK_REC, "Record")), true, 6.0);
     ui(|u| {
         u.record_pairs.push((ID_FWD_REC, fwd_box));
@@ -804,7 +851,7 @@ fn build_custom_keys(c: &mut Cursor, section: Section, v: &crate::settings::Sect
     mark_validity(fwd_box);
     mark_validity(back_box);
 
-    let hold = make_child(c.parent, w!("BUTTON"), "Hold shared modifiers while sliding", BS_AUTOCHECKBOX | WS_TABSTOP.0, 0, ID_HOLD, c.font);
+    let hold = make_child(c.parent, w!("BUTTON"), if gesture { "Hold shared modifiers while swiping" } else { "Hold shared modifiers while sliding" }, BS_AUTOCHECKBOX | WS_TABSTOP.0, 0, ID_HOLD, c.font);
     unsafe {
         SendMessageW(hold, BM_SETCHECK, WPARAM(v.hold_modifiers as usize), LPARAM(0));
     }
@@ -812,6 +859,10 @@ fn build_custom_keys(c: &mut Cursor, section: Section, v: &crate::settings::Sect
     c.y += px(28.0, c.scale);
     c.register(hold, false);
 
+    if gesture {
+        c.para("Record the keys, or type the ones Windows keeps to itself, like Alt+Tab or Win+Ctrl+Right.", false, true, 6.0);
+        return;
+    }
     c.para(
         "Click Record, then press the keys. Windows keeps a few combos (Alt+Tab, Win+\u{2026}) to itself, so type those \
          instead, like Alt+Tab or Win+Ctrl+Right. Each step of the slide presses the shortcut once. \"Hold shared \
@@ -827,9 +878,7 @@ fn build_corner(c: &mut Cursor, section: Section, st: &Settings) {
     let click = st.needs_click(section);
     c.check(ID_NEEDS_CLICK, "Needs a click (untick: a tap is enough)", click, 8.0);
     c.para(if click { "Press this corner until the touchpad clicks:" } else { "Tap this corner:" }, true, false, 2.0);
-    let names: Vec<&str> = ClickAction::ALL.iter().map(|&a| labels::click_long(a)).collect();
     for i in 0..CORNER_SLOTS {
-        let spec = v.corner_slot(i);
         c.gap(6.0);
         let title = match (i, click) {
             (0, true) => "1 click".to_string(),
@@ -840,19 +889,7 @@ fn build_corner(c: &mut Cursor, section: Section, st: &Settings) {
             (n, false) => format!("{} taps", n + 1),
         };
         c.para(&title, false, false, 2.0);
-        let base = ID_CORNER_BASE + (i as u16) * 10;
-        c.combo(base, &names, spec.action as usize, 4.0);
-        if labels::needs_value(spec.action) {
-            let browse = (spec.action == ClickAction::App).then_some((base + 2, "Browse\u{2026}"));
-            let (edit, _) = c.edit_row(base + 1, spec.value.as_deref().unwrap_or(""), browse, spec.action == ClickAction::Keys, 2.0);
-            let hint = wide(labels::placeholder(spec.action));
-            unsafe {
-                SendMessageW(edit, EM_SETCUEBANNER, WPARAM(1), LPARAM(hint.as_ptr() as isize));
-            }
-            if spec.action == ClickAction::Keys {
-                mark_validity(edit); // only shortcuts are checked; apps, websites and commands are free text
-            }
-        }
+        build_click_slot(c, &v, i);
     }
     c.gap(10.0);
     let hint = if click {
@@ -861,6 +898,25 @@ fn build_corner(c: &mut Cursor, section: Section, st: &Settings) {
         "A tap is a quick touch that doesn't move away; the tap's own click is hidden from apps. Touch and hold means resting the finger still for half a second. Unused corners stay normal touchpad."
     };
     c.para(hint, false, true, 0.0);
+}
+
+/// The list of actions for one corner slot or a tap, with a box for its value if it has one.
+fn build_click_slot(c: &mut Cursor, v: &SectionSettings, i: usize) {
+    let spec = v.corner_slot(i);
+    let names: Vec<&str> = ClickAction::ALL.iter().map(|&a| labels::click_long(a)).collect();
+    let base = ID_CORNER_BASE + (i as u16) * 10;
+    c.combo(base, &names, spec.action as usize, 4.0);
+    if labels::needs_value(spec.action) {
+        let browse = (spec.action == ClickAction::App).then_some((base + 2, "Browse\u{2026}"));
+        let (edit, _) = c.edit_row(base + 1, spec.value.as_deref().unwrap_or(""), browse, spec.action == ClickAction::Keys, 2.0);
+        let hint = wide(labels::placeholder(spec.action));
+        unsafe {
+            SendMessageW(edit, EM_SETCUEBANNER, WPARAM(1), LPARAM(hint.as_ptr() as isize));
+        }
+        if spec.action == ClickAction::Keys {
+            mark_validity(edit); // only shortcuts are checked; apps, websites and commands are free text
+        }
+    }
 }
 
 // ---------------------------------------------------------------- change handling
@@ -1188,6 +1244,18 @@ fn on_command(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
             let on = is_checked(control);
             edit_half(section, |v| v.hold_modifiers = on);
             changed();
+            if section.is_gesture() {
+                post_rebuild(hwnd); // the "Repeat" box
+            }
+        }
+        ID_REPEAT if code == 0 => {
+            let on = is_checked(control);
+            edit_section(section, |v| v.repeat = on);
+            changed();
+        }
+        ID_TOUCHPAD if code == 0 => {
+            let page = ClickSpec { action: ClickAction::Url, value: Some("ms-settings:devices-touchpad".into()) };
+            crate::actions::run(&page);
         }
         _ if (ID_CORNER_BASE..ID_CORNER_BASE + 10 * CORNER_SLOTS as u16).contains(&id) => {
             on_corner_command(hwnd, id, code, control, section)
@@ -1388,11 +1456,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
         }
         WM_PAD_CLICKED => {
-            let section = Section::ALL[wparam.0.min(Section::ALL.len() - 1)];
-            pad_view::select(section); // already done for a click on the map; keeps both in step otherwise
-            pad_view::select_half(lparam.0 != 0);
-            refresh_pad();
-            build_detail(section);
+            build_detail(pad_view::selected());
             return LRESULT(0);
         }
         WM_REBUILD => {

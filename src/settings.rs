@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-/// The eight touchpad regions a user can assign.
+/// What a user can assign: the eight touchpad regions, and gestures with several fingers.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Section {
     Left,
@@ -17,6 +17,15 @@ pub enum Section {
     TopRight,
     BottomLeft,
     BottomRight,
+    ThreeAcross,
+    ThreeUpDown,
+    ThreeTap,
+    FourAcross,
+    FourUpDown,
+    FourTap,
+    FiveAcross,
+    FiveUpDown,
+    FiveTap,
 }
 
 impl Section {
@@ -31,6 +40,38 @@ impl Section {
         Section::BottomRight,
     ];
 
+    /// Gestures with three to five fingers anywhere on the touchpad: swipes, then taps.
+    pub const GESTURES: [Section; 9] = [
+        Section::ThreeAcross,
+        Section::ThreeUpDown,
+        Section::ThreeTap,
+        Section::FourAcross,
+        Section::FourUpDown,
+        Section::FourTap,
+        Section::FiveAcross,
+        Section::FiveUpDown,
+        Section::FiveTap,
+    ];
+
+    /// The swipe (`Some(vertical)`) or tap (`None`) with this many fingers.
+    pub fn gesture(fingers: usize, swipe: Option<bool>) -> Option<Section> {
+        let column = match swipe {
+            Some(false) => 0,
+            Some(true) => 1,
+            None => 2,
+        };
+        Self::GESTURES.get(fingers.checked_sub(3)? * 3 + column).copied()
+    }
+
+    pub fn is_gesture(self) -> bool {
+        Self::GESTURES.contains(&self)
+    }
+
+    /// Sections that run an action once (corners and taps); the others are slid along.
+    pub fn is_click(self) -> bool {
+        self.is_corner() || matches!(self, Section::ThreeTap | Section::FourTap | Section::FiveTap)
+    }
+
     /// The key used in settings.json.
     pub fn key(self) -> &'static str {
         match self {
@@ -42,6 +83,15 @@ impl Section {
             Section::TopRight => "topRight",
             Section::BottomLeft => "bottomLeft",
             Section::BottomRight => "bottomRight",
+            Section::ThreeAcross => "threeFingerLeftRight",
+            Section::ThreeUpDown => "threeFingerUpDown",
+            Section::ThreeTap => "threeFingerTap",
+            Section::FourAcross => "fourFingerLeftRight",
+            Section::FourUpDown => "fourFingerUpDown",
+            Section::FourTap => "fourFingerTap",
+            Section::FiveAcross => "fiveFingerLeftRight",
+            Section::FiveUpDown => "fiveFingerUpDown",
+            Section::FiveTap => "fiveFingerTap",
         }
     }
 
@@ -54,7 +104,10 @@ impl Section {
 
     /// Left and right edges are slid up/down; top and bottom left/right.
     pub fn is_vertical(self) -> bool {
-        matches!(self, Section::Left | Section::Right)
+        matches!(
+            self,
+            Section::Left | Section::Right | Section::ThreeUpDown | Section::FourUpDown | Section::FiveUpDown
+        )
     }
 
     pub fn name(self) -> &'static str {
@@ -67,6 +120,15 @@ impl Section {
             Section::TopRight => "Top-right corner",
             Section::BottomLeft => "Bottom-left corner",
             Section::BottomRight => "Bottom-right corner",
+            Section::ThreeAcross => "Three-finger swipe left / right",
+            Section::ThreeUpDown => "Three-finger swipe up / down",
+            Section::ThreeTap => "Three-finger tap",
+            Section::FourAcross => "Four-finger swipe left / right",
+            Section::FourUpDown => "Four-finger swipe up / down",
+            Section::FourTap => "Four-finger tap",
+            Section::FiveAcross => "Five-finger swipe left / right",
+            Section::FiveUpDown => "Five-finger swipe up / down",
+            Section::FiveTap => "Five-finger tap",
         }
     }
 }
@@ -206,6 +268,10 @@ pub struct SectionSettings {
     /// (left and right edges) or left half (top and bottom edges), and these the other half.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub second_half: Option<Box<SectionSettings>>,
+    /// Swipes with tracks, desktops or custom keys: go on for as long as the fingers move. Unset, one
+    /// swipe is one press.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub repeat: bool,
 }
 
 impl ClickSpec {
@@ -249,6 +315,7 @@ impl SectionSettings {
         reverse: false,
         momentum: None,
         second_half: None,
+        repeat: false,
     };
 
     /// The settings of one half of an edge: the edge's own for the first half, or the second half's
@@ -512,9 +579,9 @@ impl Settings {
         self.edge_depth = self.edge_depth.clamp(0.05, 0.25);
         self.corner_size = self.corner_size.clamp(0.08, 0.30);
         self.entry_strip = self.entry_strip.clamp(0.01, 0.10);
-        fn tidy(v: &mut SectionSettings, corner: bool) {
+        fn tidy(v: &mut SectionSettings, whole: bool) {
             v.clicks.truncate(3);
-            if corner {
+            if whole {
                 v.second_half = None; // only edges split
             } else if let Some(h) = &mut v.second_half {
                 h.second_half = None; // a half doesn't split again
@@ -523,10 +590,15 @@ impl Settings {
         for s in Section::ALL {
             tidy(self.section_mut(s), s.is_corner());
         }
+        for s in Section::GESTURES {
+            if let Some(v) = self.sections.get_mut(s.key()) {
+                tidy(v, true);
+            }
+        }
         for p in &mut self.apps {
-            for s in Section::ALL {
+            for s in Section::ALL.into_iter().chain(Section::GESTURES) {
                 if let Some(v) = p.sections.get_mut(s.key()) {
-                    tidy(v, s.is_corner());
+                    tidy(v, s.is_corner() || s.is_gesture());
                 }
             }
         }
@@ -1040,6 +1112,24 @@ mod tests {
         let dir = temp_dir("missing");
         assert!(matches!(read_from(&dir.join("settings.json")), Ok(None)));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finger_gestures_are_saved_only_when_set() {
+        let mut st = Settings::default();
+        st.normalize();
+        assert!(!serde_json::to_string(&st).unwrap().contains("Finger"), "an untouched file stays as it was");
+        let v = st.section_mut(Section::gesture(4, Some(false)).unwrap());
+        v.slide = SlideAction::Custom;
+        v.repeat = true;
+        *st.section_mut(Section::FourTap).corner_slot_mut(0) = ClickSpec { action: ClickAction::Keys, value: Some("Ctrl+W".into()) };
+        let json = serde_json::to_string(&st).unwrap();
+        assert!(json.contains("\"fourFingerLeftRight\"") && json.contains("\"repeat\":true"), "{json}");
+        let mut back = parse(&json).unwrap();
+        back.normalize();
+        assert_eq!(back, st);
+        assert_eq!((Section::gesture(2, None), Section::gesture(6, None)), (None, None));
+        assert_eq!(Section::gesture(5, Some(true)), Some(Section::FiveUpDown));
     }
 
     #[test]
