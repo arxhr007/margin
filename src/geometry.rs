@@ -55,6 +55,7 @@ pub fn bounds(s: Section, st: &Settings) -> Rect {
         Section::Right => Rect { x: 1.0 - d, y: c, w: d, h: 1.0 - 2.0 * c },
         Section::Top => Rect { x: c, y: 1.0 - d, w: 1.0 - 2.0 * c, h: d },
         Section::Bottom => Rect { x: c, y: 0.0, w: 1.0 - 2.0 * c, h: d },
+        _ => Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, // finger gestures work anywhere
     }
 }
 
@@ -65,7 +66,7 @@ pub fn hit(p: Pt, st: &Settings) -> Option<Section> {
 
 pub fn is_assigned(s: Section, st: &Settings) -> bool {
     let v = st.section(s);
-    if s.is_corner() {
+    if s.is_click() {
         v.corner_actions().next().is_some()
     } else {
         v.slide != SlideAction::Off || v.second_half.as_ref().is_some_and(|h| h.slide != SlideAction::Off)

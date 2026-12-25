@@ -1,4 +1,5 @@
-//! A drawing of the touchpad with its eight sections. Click a section to select it.
+//! A drawing of the touchpad with its eight sections, and under it a table of the gestures with three to
+//! five fingers. Click a section or a gesture to select it.
 //! Fingers currently on the real touchpad are shown as dots, so you can see where the zones are.
 
 use std::cell::Cell;
@@ -14,12 +15,11 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::geometry::{self, Pt, Rect};
 use crate::labels;
-use crate::settings::{ClickAction, Section, Settings};
+use crate::settings::{ClickAction, Section, Settings, SlideAction};
 use crate::app;
 
 pub const CLASS: windows::core::PCWSTR = w!("MarginPadView");
-/// Sent to the parent when a section is clicked: wparam = index into `Section::ALL`, lparam = 1 for the
-/// second half of a split edge.
+/// Sent to the parent when something was clicked; `selected` and `selected_half` say what.
 pub const WM_PAD_CLICKED: u32 = WM_APP + 10;
 
 const ACCENT: (u8, u8, u8) = (0, 103, 192);
@@ -29,7 +29,7 @@ const PAD_FILL: (u8, u8, u8) = (242, 243, 245);
 const TIMER_REPAINT: usize = 1;
 
 thread_local! {
-    static SELECTED: Cell<usize> = const { Cell::new(1) }; // Section::Right
+    static SELECTED: Cell<Section> = const { Cell::new(Section::Right) };
     /// The second half of the selected edge is chosen (only matters when it is split).
     static SELECTED_HALF: Cell<bool> = const { Cell::new(false) };
     static HOVER: Cell<Option<Spot>> = const { Cell::new(None) };
@@ -38,12 +38,7 @@ thread_local! {
 }
 
 pub fn selected() -> Section {
-    Section::ALL[SELECTED.with(|s| s.get())]
-}
-
-pub fn select(s: Section) {
-    let index = Section::ALL.iter().position(|&x| x == s).unwrap_or(1);
-    SELECTED.with(|c| c.set(index));
+    SELECTED.with(|s| s.get())
 }
 
 /// Whether the second half of the selected edge is chosen (bottom of left/right, right of top/bottom).
@@ -55,11 +50,28 @@ pub fn select_half(second: bool) {
     SELECTED_HALF.with(|h| h.set(second));
 }
 
-/// A clickable place on the drawing: a section, and for a split edge which half.
+/// A clickable place: a section or gesture, and for a split edge which half.
 #[derive(Clone, Copy, PartialEq)]
 struct Spot {
-    index: usize,
+    section: Section,
     second: bool,
+}
+
+/// The gesture table: a line of column titles, then a row for three, four and five fingers.
+const TABLE_TITLES: f32 = 20.0;
+const TABLE_ROW: f32 = 28.0;
+const TABLE_NAMES: f32 = 62.0;
+const TABLE_HEIGHT: f32 = TABLE_TITLES + 3.0 * TABLE_ROW + 6.0;
+
+/// Where a cell of the table is. Row 0 has the titles, column 0 the numbers of fingers.
+fn table_cell(client: &RECT, scale: f32, row: i32, column: i32) -> RECT {
+    let side = 12.0 * scale;
+    let top = client.bottom as f32 - TABLE_HEIGHT * scale;
+    let names = TABLE_NAMES * scale;
+    let w = (client.right as f32 - 2.0 * side - names) / 3.0;
+    let x = |c: i32| if c == 0 { side } else { side + names + w * (c - 1) as f32 };
+    let y = |r: i32| if r == 0 { top } else { top + (TABLE_TITLES + TABLE_ROW * (r - 1) as f32) * scale };
+    RECT { left: x(column) as i32, top: y(row) as i32, right: x(column + 1) as i32, bottom: y(row + 1) as i32 }
 }
 
 pub fn register() {
@@ -91,13 +103,13 @@ fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
 fn pad_rect(width: i32, height: i32, scale: f32) -> (f32, f32, f32, f32) {
     let margin = 12.0 * scale;
     let mut w = width as f32 - 2.0 * margin;
-    let mut h = height as f32 - 2.0 * margin;
+    let mut h = height as f32 - TABLE_HEIGHT * scale - 2.0 * margin;
     if w / h > 1.6 {
         w = h * 1.6;
     } else {
         h = w / 1.6;
     }
-    ((width as f32 - w) / 2.0, (height as f32 - h) / 2.0, w, h)
+    ((width as f32 - w) / 2.0, (height as f32 - TABLE_HEIGHT * scale - h) / 2.0, w, h)
 }
 
 fn to_screen(n: Rect, pad: (f32, f32, f32, f32)) -> RECT {
@@ -116,6 +128,12 @@ fn hit_test(hwnd: HWND, x: i32, y: i32) -> Option<Spot> {
         let _ = GetClientRect(hwnd, &mut client);
     }
     let scale = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0;
+    for (i, &section) in Section::GESTURES.iter().enumerate() {
+        let r = table_cell(&client, scale, i as i32 / 3 + 1, i as i32 % 3 + 1);
+        if (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y) {
+            return Some(Spot { section, second: false });
+        }
+    }
     let (px, py, pw, ph) = pad_rect(client.right, client.bottom, scale);
     let (fx, fy) = (x as f32, y as f32);
     if fx < px || fx > px + pw || fy < py || fy > py + ph {
@@ -125,8 +143,7 @@ fn hit_test(hwnd: HWND, x: i32, y: i32) -> Option<Spot> {
     let st = super::settings_window::view_settings();
     let section = geometry::hit(n, &st)?;
     let split = !section.is_corner() && st.section(section).second_half.is_some();
-    let index = Section::ALL.iter().position(|&s| s == section)?;
-    Some(Spot { index, second: split && geometry::in_second_half(section, n) })
+    Some(Spot { section, second: split && geometry::in_second_half(section, n) })
 }
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -183,11 +200,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_LBUTTONUP => {
             let (x, y) = ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32);
             if let Some(spot) = hit_test(hwnd, x, y) {
-                SELECTED.with(|s| s.set(spot.index));
+                SELECTED.with(|s| s.set(spot.section));
                 SELECTED_HALF.with(|h| h.set(spot.second));
                 let _ = InvalidateRect(hwnd, None, false);
                 if let Ok(parent) = GetParent(hwnd) {
-                    let _ = PostMessageW(parent, WM_PAD_CLICKED, WPARAM(spot.index), LPARAM(spot.second as isize));
+                    let _ = PostMessageW(parent, WM_PAD_CLICKED, WPARAM(0), LPARAM(0));
                 }
             }
             LRESULT(0)
@@ -233,6 +250,22 @@ fn summary(s: Section, st: &Settings, second: bool) -> String {
     }
 }
 
+/// What a gesture does, for its cell. There is room for the shortcut itself.
+fn gesture_summary(s: Section, st: &Settings) -> String {
+    let v = st.section(s);
+    let first = v.corner_slot(0);
+    let keys = if s.is_click() {
+        (first.action == ClickAction::Keys).then_some(first.value)
+    } else {
+        (v.slide == SlideAction::Custom).then_some(v.forward.clone())
+    };
+    match keys.flatten() {
+        Some(keys) if !keys.trim().is_empty() => keys,
+        _ if s.is_click() => labels::click_short(first.action).to_string(),
+        _ => labels::slide_short(v.slide).to_string(),
+    }
+}
+
 unsafe fn make_font(scale: f32, points: f32, bold: bool, escapement: i32) -> HFONT {
     CreateFontW(
         -((points * 96.0 / 72.0 * scale).round() as i32),
@@ -250,6 +283,42 @@ unsafe fn make_font(scale: f32, points: f32, bold: bool, escapement: i32) -> HFO
         DEFAULT_PITCH.0 as u32,
         w!("Segoe UI"),
     )
+}
+
+/// The box of a section or gesture: tinted when it does something, outlined when it is selected.
+unsafe fn draw_box(hdc: HDC, r: RECT, s: Section, (is_selected, hovered, assigned): (bool, bool, bool), scale: f32) {
+    let alpha = if is_selected { 120 } else if hovered { 80 } else if assigned { 55 } else { 0 };
+    let fill = if alpha > 0 { CreateSolidBrush(blend(ACCENT, alpha, PAD_FILL)) } else { HBRUSH(GetStockObject(NULL_BRUSH).0) };
+    let pen = if is_selected {
+        CreatePen(PS_SOLID, ((2.5 * scale).round() as i32).max(1), rgb(ACCENT.0, ACCENT.1, ACCENT.2))
+    } else if super::settings_window::overrides(s) {
+        // this app has its own settings for the section
+        CreatePen(PS_SOLID, ((2.0 * scale).round() as i32).max(1), rgb(OWN.0, OWN.1, OWN.2))
+    } else {
+        let edge = blend((120, 120, 128), if assigned { 140 } else { 90 }, PAD_FILL);
+        CreatePen(if assigned { PS_SOLID } else { PS_DASH }, 1, edge)
+    };
+    let (old_b, old_p) = (SelectObject(hdc, fill), SelectObject(hdc, pen));
+    let radius = (12.0 * scale) as i32;
+    let _ = RoundRect(hdc, r.left, r.top, r.right, r.bottom, radius, radius);
+    SelectObject(hdc, old_b);
+    SelectObject(hdc, old_p);
+    if alpha > 0 {
+        let _ = DeleteObject(fill);
+    }
+    let _ = DeleteObject(pen);
+}
+
+unsafe fn text_in(hdc: HDC, font: HFONT, text: &str, r: RECT, color: COLORREF, align: DRAW_TEXT_FORMAT) {
+    if text.is_empty() {
+        return;
+    }
+    SetTextColor(hdc, color);
+    let old = SelectObject(hdc, font);
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    let mut rc = r;
+    DrawTextW(hdc, &mut wide, &mut rc, align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    SelectObject(hdc, old);
 }
 
 unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
@@ -297,7 +366,6 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
         }
     }
     for (s, bounds, split, second) in pieces {
-        let index = Section::ALL.iter().position(|&x| x == s).unwrap_or(0);
         let mut r = to_screen(bounds, pad);
         let inset = (2.0 * scale).round() as i32;
         r.left += inset;
@@ -308,29 +376,9 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
             continue;
         }
         let assigned = if split { st.section(s).half(second).slide != crate::settings::SlideAction::Off } else { geometry::is_assigned(s, &st) };
-        let is_selected = index == selected && (!split || second == selected_half);
-        let hovered = hover == Some(Spot { index, second });
-        let alpha = if is_selected { 120 } else if hovered { 80 } else if assigned { 55 } else { 0 };
-
-        let fill = if alpha > 0 { CreateSolidBrush(blend(ACCENT, alpha, PAD_FILL)) } else { HBRUSH(GetStockObject(NULL_BRUSH).0) };
-        let pen = if is_selected {
-            CreatePen(PS_SOLID, ((2.5 * scale).round() as i32).max(1), rgb(ACCENT.0, ACCENT.1, ACCENT.2))
-        } else if super::settings_window::overrides(s) {
-            // this app has its own settings for the section
-            CreatePen(PS_SOLID, ((2.0 * scale).round() as i32).max(1), rgb(OWN.0, OWN.1, OWN.2))
-        } else {
-            let edge = blend((120, 120, 128), if assigned { 140 } else { 90 }, PAD_FILL);
-            CreatePen(if assigned { PS_SOLID } else { PS_DASH }, 1, edge)
-        };
-        let (old_b, old_p) = (SelectObject(hdc, fill), SelectObject(hdc, pen));
-        let radius = (12.0 * scale) as i32;
-        let _ = RoundRect(hdc, r.left, r.top, r.right, r.bottom, radius, radius);
-        SelectObject(hdc, old_b);
-        SelectObject(hdc, old_p);
-        if alpha > 0 {
-            let _ = DeleteObject(fill);
-        }
-        let _ = DeleteObject(pen);
+        let is_selected = s == selected && (!split || second == selected_half);
+        let hovered = hover == Some(Spot { section: s, second });
+        draw_box(hdc, r, s, (is_selected, hovered, assigned), scale);
 
         let text = summary(s, &st, second);
         if text.is_empty() {
@@ -364,6 +412,26 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
             DrawTextW(hdc, &mut wide, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
             SelectObject(hdc, old);
         }
+    }
+
+    // the gestures with several fingers
+    for (column, title) in ["", "Swipe left / right", "Swipe up / down", "Tap"].into_iter().enumerate() {
+        let r = table_cell(&client, scale, 0, column as i32);
+        text_in(hdc, small, title, r, rgb(100, 100, 106), DT_CENTER);
+    }
+    for (row, title) in ["3 fingers", "4 fingers", "5 fingers"].into_iter().enumerate() {
+        let r = table_cell(&client, scale, row as i32 + 1, 0);
+        text_in(hdc, normal, title, r, rgb(40, 40, 45), DT_LEFT);
+    }
+    for (i, &s) in Section::GESTURES.iter().enumerate() {
+        let mut r = table_cell(&client, scale, i as i32 / 3 + 1, i as i32 % 3 + 1);
+        let gap = (2.0 * scale).round() as i32;
+        (r.left, r.top, r.right, r.bottom) = (r.left + gap, r.top + gap, r.right - gap, r.bottom - gap);
+        let is_selected = s == selected;
+        let hovered = hover == Some(Spot { section: s, second: false });
+        draw_box(hdc, r, s, (is_selected, hovered, geometry::is_assigned(s, &st)), scale);
+        let color = if is_selected { rgb(0, 50, 110) } else { rgb(40, 40, 45) };
+        text_in(hdc, if is_selected { bold } else { normal }, &gesture_summary(s, &st), r, color, DT_CENTER);
     }
 
     // hint in the middle

@@ -22,7 +22,7 @@ REL_HWHEEL, REL_WHEEL, REL_WHEEL_HI_RES, REL_HWHEEL_HI_RES = 0x06, 0x08, 0x0B, 0
 BTN_LEFT, BTN_TOUCH, BTN_TOOL_FINGER = 0x110, 0x14A, 0x145
 ABS_X, ABS_Y, ABS_MT_SLOT, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID = 0, 1, 0x2F, 0x35, 0x36, 0x39
 KEY = {"A": 56, "TAB": 15, "CTRL": 29, "SHIFT": 42, "VOLUP": 115, "VOLDOWN": 114, "PLAYPAUSE": 164, "NEXT": 163, "PREV": 165,
-       "BRIGHTUP": 225, "BRIGHTDOWN": 224, "META": 125, "D": 32, "PAGEDOWN": 109, "MUTE": 113}
+       "BRIGHTUP": 225, "BRIGHTDOWN": 224, "META": 125, "D": 32, "PAGEDOWN": 109, "PAGEUP": 104, "W": 17, "MUTE": 113}
 NAME = {v: k for k, v in KEY.items()}
 
 UI_SET_EVBIT, UI_SET_KEYBIT, UI_SET_ABSBIT, UI_SET_PROPBIT = 0x40045564, 0x40045565, 0x40045567, 0x4004556E
@@ -393,9 +393,45 @@ def main():
         late = drain(fd, 0.8)
         check("touch and hold a touch corner -> its hold action, and no tap after", mid == [("MUTE", 1), ("MUTE", 0)] and late == [], f"mid={mid} late={late}")
 
-        # 16. a disabled Margin does nothing
+        # 16. several fingers anywhere on the pad: a swipe presses its keys once, a tap runs its action
+        def gestures(s):
+            s["sections"]["fourFingerLeftRight"] = {"slide": "custom", "forward": "Ctrl+PageDown", "back": "Ctrl+PageUp"}
+            s["sections"]["fourFingerUpDown"] = {"slide": "volume"}
+            s["sections"]["fourFingerTap"] = {"clicks": [{"do": "keys", "value": "Ctrl+W"}]}
+        write_settings(gestures)
+
+        def hand(n, dx, dy, steps=20):
+            at = lambda i, k: (0.3 + 0.1 * i + dx * k / steps, 0.5 + dy * k / steps)
+            for i in range(n):
+                pad.down(*at(i, 0), slot=i)
+                time.sleep(0.008)
+            for k in range(1, steps + 1):
+                time.sleep(0.01)
+                for i in range(n):
+                    if dx or dy:
+                        pad.move(*at(i, k), slot=i)
+            for i in range(n):
+                pad.up(i)
+
+        hand(4, 0.35, 0.0)
+        e = drain(fd)
+        check("four-finger swipe right -> its shortcut, once", presses(e, "PAGEDOWN") == 1 and presses(e, "PAGEUP") == 0 and len(e) == 4, e)
+        hand(4, 0.0, 0.3)
+        e = drain(fd)
+        check("four-finger swipe up -> volume follows the fingers", presses(e, "VOLUP") >= 3 and presses(e, "VOLDOWN") == 0, e)
+        hand(4, 0.0, 0.0, steps=8)
+        e = drain(fd)
+        check("four-finger tap -> its shortcut", e == [("CTRL", 1), ("W", 1), ("W", 0), ("CTRL", 0)], e)
+        hand(3, 0.35, 0.0)
+        hand(3, 0.0, 0.0, steps=8)
+        hand(2, 0.0, 0.3)
+        e = drain(fd)
+        check("gestures without an action, and two fingers: nothing", e == [], e)
+
+        # 17. a disabled Margin does nothing
         write_settings(lambda s: s.update(enabled=False))
         pad.swipe(0.01, 0.30, 0.01, 0.62)
+        hand(4, 0.35, 0.0)
         e = drain(fd)
         check("Margin off: no output", e == [], e)
     finally:
