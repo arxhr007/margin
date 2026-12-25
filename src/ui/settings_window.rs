@@ -564,6 +564,8 @@ struct Cursor {
     x: i32,
     y: i32,
     width: i32,
+    /// The lower end of the group: a `hint` that would go past it is left out.
+    bottom: i32,
     scale: f32,
     parent: HWND,
     font: HFONT,
@@ -593,6 +595,14 @@ impl Cursor {
         self.y += height + px(below, self.scale);
         self.register(h, gray);
         h
+    }
+
+    /// Gray text that helps but isn't needed: shown only when there is room for all of it. Put hints
+    /// last, so the controls always fit; a taller window shows more of them.
+    fn hint(&mut self, text: &str) {
+        if self.y + measure(self.parent, self.font, text, self.width) <= self.bottom {
+            self.para(text, false, true, 6.0);
+        }
     }
 
     fn combo(&mut self, id: u16, items: &[&str], selected: usize, below: f32) -> HWND {
@@ -687,12 +697,13 @@ fn build_detail(section: Section) {
         let _ = GetWindowRect(group, &mut r);
         let mut tl = windows::Win32::Foundation::POINT { x: r.left, y: r.top };
         let _ = ScreenToClient(parent, &mut tl);
-        r.right -= r.left;
+        r.right -= r.left; // the width
+        r.bottom += tl.y - r.top;
         r.left = tl.x;
         r.top = tl.y;
     }
     let pad = px(12.0, scale);
-    let mut c = Cursor { x: r.left + pad, y: r.top + px(24.0, scale), width: r.right - 2 * pad, scale, parent, font, bold };
+    let mut c = Cursor { x: r.left + pad, y: r.top + px(24.0, scale), width: r.right - 2 * pad, bottom: r.bottom - px(6.0, scale), scale, parent, font, bold };
     let profile = selected_profile();
     let own = overrides(section);
     if let Some(app) = &profile {
@@ -747,9 +758,15 @@ fn build_edge(c: &mut Cursor, section: Section, st: &Settings) {
         "Bring your finger in from the laptop body onto this edge, then slide along it. No click needed."
     };
     c.check(ID_NEEDS_CLICK, "Needs a click", click, 4.0);
-    c.para(how, false, true, 6.0);
+    c.hint(how);
     if split {
-        c.para("A slide keeps the action of the half it started in. \"Needs a click\" counts for the whole edge.", false, true, 6.0);
+        c.hint("A slide keeps the action of the half it started in. \"Needs a click\" counts for the whole edge.");
+    }
+    if v.slide == SlideAction::Custom {
+        c.hint(
+            "Each step of the slide presses the shortcut once. \"Hold shared modifiers\" keeps Alt down until you lift your \
+             finger, like holding Alt while pressing Tab.",
+        );
     }
 }
 
@@ -787,10 +804,12 @@ fn build_slide_choice(c: &mut Cursor, section: Section, v: &SectionSettings) {
     } else {
         "Slide right for forward / next, left for back / previous."
     };
-    if !section.is_gesture() {
-        c.para(direction, false, false, 6.0);
-    } else if v.slide != SlideAction::Custom {
+    if v.slide == SlideAction::Custom {
+        // the two boxes already say which way presses what
+    } else if section.is_gesture() {
         c.para(&direction.replace("Slide", "Swipe"), false, false, 6.0);
+    } else {
+        c.para(direction, false, false, 6.0);
     }
     if v.slide == SlideAction::Scroll {
         c.check(ID_REVERSE, "Reverse direction (natural scrolling)", v.reverse, 4.0);
@@ -833,9 +852,6 @@ fn build_custom_keys(c: &mut Cursor, section: Section, v: &crate::settings::Sect
     let slide = if gesture { "Swipe" } else { "Slide" };
     let (fwd, back) = if section.is_vertical() { ("up", "down") } else { ("right", "left") };
 
-    if !gesture {
-        c.para("Preset:", false, false, 2.0);
-    }
     let mut items: Vec<&str> = vec!["Choose a preset\u{2026}"];
     items.extend(KEY_PRESETS.iter().map(|p| p.0));
     c.combo(ID_PRESET, &items, 0, 8.0);
@@ -859,18 +875,7 @@ fn build_custom_keys(c: &mut Cursor, section: Section, v: &crate::settings::Sect
     c.y += px(28.0, c.scale);
     c.register(hold, false);
 
-    if gesture {
-        c.para("Record the keys, or type the ones Windows keeps to itself, like Alt+Tab or Win+Ctrl+Right.", false, true, 6.0);
-        return;
-    }
-    c.para(
-        "Click Record, then press the keys. Windows keeps a few combos (Alt+Tab, Win+\u{2026}) to itself, so type those \
-         instead, like Alt+Tab or Win+Ctrl+Right. Each step of the slide presses the shortcut once. \"Hold shared \
-         modifiers\" keeps Alt down until you lift your finger, like holding Alt while pressing Tab.",
-        false,
-        true,
-        6.0,
-    );
+    c.para("Record the keys, or type the ones Windows keeps to itself, like Alt+Tab or Win+Ctrl+Right.", false, true, 6.0);
 }
 
 fn build_corner(c: &mut Cursor, section: Section, st: &Settings) {
@@ -897,7 +902,7 @@ fn build_corner(c: &mut Cursor, section: Section, st: &Settings) {
     } else {
         "A tap is a quick touch that doesn't move away; the tap's own click is hidden from apps. Touch and hold means resting the finger still for half a second. Unused corners stay normal touchpad."
     };
-    c.para(hint, false, true, 0.0);
+    c.hint(hint);
 }
 
 /// The list of actions for one corner slot or a tap, with a box for its value if it has one.
