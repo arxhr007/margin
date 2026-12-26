@@ -22,7 +22,8 @@ REL_HWHEEL, REL_WHEEL, REL_WHEEL_HI_RES, REL_HWHEEL_HI_RES = 0x06, 0x08, 0x0B, 0
 BTN_LEFT, BTN_TOUCH, BTN_TOOL_FINGER = 0x110, 0x14A, 0x145
 ABS_X, ABS_Y, ABS_MT_SLOT, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID = 0, 1, 0x2F, 0x35, 0x36, 0x39
 KEY = {"A": 56, "TAB": 15, "CTRL": 29, "SHIFT": 42, "VOLUP": 115, "VOLDOWN": 114, "PLAYPAUSE": 164, "NEXT": 163, "PREV": 165,
-       "BRIGHTUP": 225, "BRIGHTDOWN": 224, "META": 125, "D": 32, "PAGEDOWN": 109, "PAGEUP": 104, "W": 17, "MUTE": 113}
+       "BRIGHTUP": 225, "BRIGHTDOWN": 224, "META": 125, "D": 32, "PAGEDOWN": 109, "PAGEUP": 104, "W": 17, "MUTE": 113,
+       "LEFT": 105, "RIGHT": 106, "V": 47}
 NAME = {v: k for k, v in KEY.items()}
 
 UI_SET_EVBIT, UI_SET_KEYBIT, UI_SET_ABSBIT, UI_SET_PROPBIT = 0x40045564, 0x40045565, 0x40045567, 0x4004556E
@@ -427,6 +428,26 @@ def main():
         hand(2, 0.0, 0.3)
         e = drain(fd)
         check("gestures without an action, and two fingers: nothing", e == [], e)
+
+        # 16b. a different action each way, and a list of actions with a wait
+        def lists(s):
+            s["sections"]["threeFingerLeftRight"] = {"slide": "actions", "clicks": [{"do": "windowRight"}, {"do": "windowLeft"}]}
+            s["sections"]["fiveFingerTap"] = {"clicks": [{"do": "several", "steps": [
+                {"do": "mute"}, {"do": "wait", "value": "600"}, {"do": "keys", "value": "Ctrl+V"}, {"do": "nextTrack"}]}]}
+        write_settings(lists)
+        hand(3, 0.35, 0.0)
+        e = drain(fd)
+        check("three-finger swipe right -> window to the right half", e == [("META", 1), ("RIGHT", 1), ("RIGHT", 0), ("META", 0)], e)
+        hand(3, -0.25, 0.0)
+        e = drain(fd)
+        check("three-finger swipe left -> window to the left half", e == [("META", 1), ("LEFT", 1), ("LEFT", 0), ("META", 0)], e)
+        hand(5, 0.0, 0.0, steps=8)
+        first = drain(fd, 0.3)
+        check("list of actions: runs up to its wait", first == [("MUTE", 1), ("MUTE", 0)], first)
+        rest = drain(fd, 1.0)
+        check("list of actions: goes on after its wait",
+              rest == [("CTRL", 1), ("V", 1), ("V", 0), ("CTRL", 0), ("NEXT", 1), ("NEXT", 0)], rest)
+        write_settings(lambda s: [s["sections"].pop(k) for k in ("threeFingerLeftRight", "fiveFingerTap")])
 
         # 17. a disabled Margin does nothing
         write_settings(lambda s: s.update(enabled=False))

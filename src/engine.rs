@@ -18,11 +18,11 @@
 //! whose position is the average of the fingers. The most fingers seen since the first one landed decide
 //! which gesture it is, because fingers never land or lift all at once.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
 use crate::geometry::{self, Pt};
 use crate::keys;
-use crate::settings::{ClickAction, ClickSpec, Section, SectionSettings, Settings, SlideAction, Speed};
+use crate::settings::{wait_ms, ClickAction, ClickSpec, Section, SectionSettings, Settings, SlideAction, Speed};
 use crate::touchpad::tracker::{TouchPoint, TouchTracker};
 
 const INTENT_WINDOW_MS: u64 = 600;
@@ -96,6 +96,9 @@ pub enum Effect {
     /// Call `Engine::momentum_tick` every `MOMENTUM_TICK_MS` until `StopMomentumTimer`.
     StartMomentumTimer,
     StopMomentumTimer,
+    /// Call `Engine::step_timer_fired` once, after this many milliseconds.
+    StartStepTimer(u32),
+    StopStepTimer,
 }
 
 /// What moves a slide.
@@ -183,6 +186,8 @@ pub struct Engine {
     /// Corner taps whose tap-to-click hasn't arrived yet, and until when it may arrive.
     taps_to_swallow: u32,
     swallow_until: u64,
+    /// What is left of a list of actions while it waits.
+    steps: VecDeque<ClickSpec>,
     effects: Vec<Effect>,
 }
 
@@ -257,7 +262,7 @@ impl Engine {
             let spec = st.section(tap).corner_slot(0);
             if !f.done && !f.moved && now.saturating_sub(f.began) <= FINGER_TAP_MS && !spec.is_unset() {
                 crate::debug!("{tap:?} -> {:?}", spec.action);
-                self.effects.push(Effect::RunClick(spec));
+                self.run_click(spec);
             }
             return;
         }
@@ -540,6 +545,12 @@ impl Engine {
                 });
             }
             SlideAction::Custom => self.send_custom(cfg, forward, n),
+            SlideAction::Actions => {
+                let spec = cfg.corner_slot(if forward { 0 } else { 1 });
+                if !spec.is_unset() {
+                    self.run_click(spec);
+                }
+            }
             SlideAction::Desktops => self.effects.push(Effect::Combo {
                 vk: if forward { keys::RIGHT } else { keys::LEFT },
                 mods: vec![keys::CTRL, keys::WIN],
@@ -733,6 +744,10 @@ impl Engine {
         self.fingers = None;
         self.disarm_hold();
         self.stop_momentum();
+        if !self.steps.is_empty() {
+            self.steps.clear();
+            self.effects.push(Effect::StopStepTimer);
+        }
     }
 
     fn disarm_hold(&mut self) {
@@ -763,7 +778,7 @@ impl Engine {
         let spec = st.section(corner).long_press.clone();
         if !spec.is_unset() {
             crate::debug!("{corner:?} held -> {:?}", spec.action);
-            self.effects.push(Effect::RunClick(spec));
+            self.run_click(spec);
         }
     }
 
@@ -802,7 +817,35 @@ impl Engine {
             return;
         }
         crate::debug!("{corner:?} x{count} -> {:?}", clicks[count - 1].action);
-        self.effects.push(Effect::RunClick(clicks[count - 1].clone()));
+        self.run_click(clicks[count - 1].clone());
+    }
+
+    /// Runs one action, or starts a list of them. A list that is still waiting finishes first: starting
+    /// another one meanwhile does nothing.
+    fn run_click(&mut self, spec: ClickSpec) {
+        if spec.action != ClickAction::Several {
+            self.effects.push(Effect::RunClick(spec));
+        } else if self.steps.is_empty() {
+            self.steps = spec.steps.into();
+            self.run_steps();
+        }
+    }
+
+    /// Runs the steps up to the next wait.
+    fn run_steps(&mut self) {
+        while let Some(step) = self.steps.pop_front() {
+            if step.action != ClickAction::Wait {
+                self.effects.push(Effect::RunClick(step));
+            } else if !self.steps.is_empty() {
+                self.effects.push(Effect::StartStepTimer(wait_ms(step.value.as_deref()).unwrap_or(0)));
+                return;
+            }
+        }
+    }
+
+    /// A list's wait is over.
+    pub fn step_timer_fired(&mut self) {
+        self.run_steps();
     }
 }
 
@@ -827,6 +870,9 @@ fn travelled(starts: &[(i32, Pt)], fingers: &[TouchPoint]) -> Option<Pt> {
 /// Swipes that press something do it once, unless the user wants them to go on. A held modifier
 /// (Alt+Tab) only makes sense when they go on.
 fn presses_once(s: Section, cfg: &SectionSettings) -> bool {
+    if cfg.slide == SlideAction::Actions {
+        return true;
+    }
     let steps = matches!(cfg.slide, SlideAction::Tracks | SlideAction::Desktops | SlideAction::Custom);
     let holds = cfg.slide == SlideAction::Custom && cfg.hold_modifiers;
     s.is_gesture() && steps && !holds && !cfg.repeat
@@ -1436,7 +1482,7 @@ mod tests {
     fn touch_corner(r: &mut Rig) {
         let s = r.st.section_mut(Section::TopLeft);
         s.needs_click = Some(false);
-        s.clicks = vec![ClickSpec { action: ClickAction::Lock, value: None }];
+        s.clicks = vec![ClickSpec::of(ClickAction::Lock)];
     }
 
     #[test]
@@ -1447,7 +1493,7 @@ mod tests {
         r.env.advance(80);
         r.lift();
         let fx = r.fx();
-        assert!(fx.contains(&Effect::RunClick(ClickSpec { action: ClickAction::Lock, value: None })), "{fx:?}");
+        assert!(fx.contains(&Effect::RunClick(ClickSpec::of(ClickAction::Lock))), "{fx:?}");
         // Windows then clicks for the tap: no button bit, so it's swallowed
         r.tracker.device_has_button = true;
         r.env.advance(100);
@@ -1477,8 +1523,8 @@ mod tests {
         let mut r = Rig::new();
         touch_corner(&mut r);
         let s = r.st.section_mut(Section::TopLeft);
-        s.clicks.push(ClickSpec { action: ClickAction::Mute, value: None });
-        s.long_press = ClickSpec { action: ClickAction::PlayPause, value: None };
+        s.clicks.push(ClickSpec::of(ClickAction::Mute));
+        s.long_press = ClickSpec::of(ClickAction::PlayPause);
         let mut ran = Vec::new();
         for tap in 0..2 {
             r.frame(&[(1, 0.05, 0.95)]); // touchpads give each new finger the same contact id again
@@ -1488,13 +1534,13 @@ mod tests {
             r.lift();
             ran.extend(r.fx());
         }
-        assert!(ran.contains(&Effect::RunClick(ClickSpec { action: ClickAction::Mute, value: None })), "{ran:?}");
+        assert!(ran.contains(&Effect::RunClick(ClickSpec::of(ClickAction::Mute))), "{ran:?}");
 
         r.frame(&[(1, 0.05, 0.95)]);
         assert!(r.fx().contains(&Effect::StartHoldTimer));
         r.env.advance(HOLD_MS as u64);
         r.engine.hold_timer_fired(&r.st);
-        assert_eq!(r.fx(), vec![Effect::RunClick(ClickSpec { action: ClickAction::PlayPause, value: None })]);
+        assert_eq!(r.fx(), vec![Effect::RunClick(ClickSpec::of(ClickAction::PlayPause))]);
         r.lift();
         assert!(!r.fx().iter().any(|e| matches!(e, Effect::RunClick(_))), "lifting after a hold is no tap");
     }
@@ -1521,7 +1567,7 @@ mod tests {
         assert!(press(&mut r, (0.05, 0.95)));
         release(&mut r);
         let fx = r.fx();
-        assert!(fx.contains(&Effect::RunClick(ClickSpec { action: ClickAction::ShowDesktop, value: None })));
+        assert!(fx.contains(&Effect::RunClick(ClickSpec::of(ClickAction::ShowDesktop))));
     }
 
     #[test]
@@ -1536,7 +1582,7 @@ mod tests {
         // timer expires with one click: task view
         r.engine.click_timer_fired(&r.st);
         let fx = r.fx();
-        assert!(fx.contains(&Effect::RunClick(ClickSpec { action: ClickAction::TaskView, value: None })));
+        assert!(fx.contains(&Effect::RunClick(ClickSpec::of(ClickAction::TaskView))));
 
         // two quick clicks: notifications, no timer needed once the last combination is reached
         assert!(press(&mut r, (0.95, 0.95)));
@@ -1545,7 +1591,7 @@ mod tests {
         assert!(press(&mut r, (0.95, 0.95)));
         release(&mut r);
         let fx = r.fx();
-        assert!(fx.contains(&Effect::RunClick(ClickSpec { action: ClickAction::Notifications, value: None })));
+        assert!(fx.contains(&Effect::RunClick(ClickSpec::of(ClickAction::Notifications))));
         assert!(!fx.contains(&Effect::StartClickTimer));
     }
 
@@ -1594,8 +1640,8 @@ mod tests {
 
         let mut r = Rig::new();
         r.st.section_mut(Section::TopLeft).clicks = vec![
-            ClickSpec { action: ClickAction::None, value: None },
-            ClickSpec { action: ClickAction::Mute, value: None },
+            ClickSpec::of(ClickAction::None),
+            ClickSpec::of(ClickAction::Mute),
         ];
         assert!(press(&mut r, (0.05, 0.95)));
         release(&mut r);
@@ -1608,7 +1654,7 @@ mod tests {
     }
 
     fn long_press(r: &mut Rig, s: Section, action: ClickAction) {
-        r.st.section_mut(s).long_press = ClickSpec { action, value: None };
+        r.st.section_mut(s).long_press = ClickSpec::of(action);
     }
 
     #[test]
@@ -1750,7 +1796,7 @@ mod tests {
         v.forward = Some("Ctrl+Tab".into());
         v.back = Some("Ctrl+Shift+Tab".into());
         r.st.section_mut(Section::FourUpDown).slide = SlideAction::Volume;
-        *r.st.section_mut(Section::FourTap).corner_slot_mut(0) = ClickSpec { action: ClickAction::Keys, value: Some("Ctrl+W".into()) };
+        *r.st.section_mut(Section::FourTap).corner_slot_mut(0) = ClickSpec::with(ClickAction::Keys, "Ctrl+W");
         r
     }
 
@@ -1881,6 +1927,75 @@ mod tests {
         assert!(fx.contains(&Effect::StartMomentumTimer) && !fx.contains(&Effect::StopMomentumTimer), "{fx:?}");
         r.frame(&[(1, 0.5, 0.5)]);
         assert_eq!(r.fx(), vec![Effect::StopMomentumTimer]);
+    }
+
+    #[test]
+    fn a_swipe_can_run_a_different_action_each_way() {
+        let mut r = Rig::new();
+        let v = r.st.section_mut(Section::ThreeAcross);
+        v.slide = SlideAction::Actions;
+        *v.corner_slot_mut(0) = ClickSpec::of(ClickAction::WindowRight);
+        r.hand_swipe(3, 0.4, 0.0);
+        assert_eq!(runs(r.fx()), vec![ClickAction::WindowRight], "once, however long the swipe is");
+        r.hand_swipe(3, -0.4, 0.0);
+        assert_eq!(r.fx(), vec![], "nothing is set for the left");
+        *r.st.section_mut(Section::ThreeAcross).corner_slot_mut(1) = ClickSpec::of(ClickAction::WindowLeft);
+        r.hand_swipe(3, -0.4, 0.0);
+        assert_eq!(runs(r.fx()), vec![ClickAction::WindowLeft]);
+        // an edge can do it too
+        let v = r.st.section_mut(Section::Right);
+        v.slide = SlideAction::Actions;
+        *v.corner_slot_mut(0) = ClickSpec::of(ClickAction::Maximize);
+        slide_right_edge(&mut r, 0.80);
+        r.lift();
+        assert_eq!(runs(r.fx()), vec![ClickAction::Maximize]);
+    }
+
+    // --- lists of actions ------------------------------------------------------------------
+
+    /// A four-finger tap that opens an app, waits, and presses two shortcuts.
+    fn list_rig() -> Rig {
+        let mut r = Rig::new();
+        let spec = r.st.section_mut(Section::FourTap).corner_slot_mut(0);
+        spec.action = ClickAction::Several;
+        spec.steps = vec![
+            ClickSpec::with(ClickAction::App, "notepad"),
+            ClickSpec::with(ClickAction::Wait, "800"),
+            ClickSpec::with(ClickAction::Keys, "Ctrl+N"),
+            ClickSpec::with(ClickAction::Keys, "Ctrl+V"),
+            ClickSpec::with(ClickAction::Wait, "100"),
+        ];
+        r
+    }
+
+    #[test]
+    fn a_list_runs_its_actions_in_order_and_waits_in_between() {
+        let mut r = list_rig();
+        r.hand_tap(4);
+        assert_eq!(r.fx(), vec![Effect::RunClick(ClickSpec::with(ClickAction::App, "notepad")), Effect::StartStepTimer(800)]);
+        r.hand_tap(4);
+        assert_eq!(r.fx(), vec![], "it is running already");
+        r.engine.step_timer_fired();
+        let rest = ["Ctrl+N", "Ctrl+V"].map(|k| Effect::RunClick(ClickSpec::with(ClickAction::Keys, k)));
+        assert_eq!(r.fx(), rest, "and a wait at the end is left out");
+        r.engine.step_timer_fired();
+        assert_eq!(r.fx(), vec![]);
+        r.hand_tap(4);
+        assert_eq!(r.fx().len(), 2, "it can start again");
+    }
+
+    #[test]
+    fn other_actions_work_while_a_list_waits_and_a_reset_ends_it() {
+        let mut r = list_rig();
+        *r.st.section_mut(Section::ThreeTap).corner_slot_mut(0) = ClickSpec::of(ClickAction::Mute);
+        r.hand_tap(4);
+        r.fx();
+        r.hand_tap(3);
+        assert_eq!(runs(r.fx()), vec![ClickAction::Mute]);
+        r.engine.reset();
+        assert_eq!(r.fx(), vec![Effect::StopStepTimer]);
+        r.engine.step_timer_fired();
+        assert_eq!(r.fx(), vec![]);
     }
 
     #[test]

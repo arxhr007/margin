@@ -85,7 +85,7 @@ cargo build --release     # target/release/margin  (margin.exe on Windows)
 
 ## Contents
 
-[Screenshots](#screenshots) · [Using Margin](#using-margin) · [Custom keys](#custom-keys) · [Per-app settings](#per-app-settings) · [Linux](#linux) · [Settings file](#settings-file) · [Troubleshooting](#troubleshooting) · [How it works](#how-it-works) · [Build and test](#build-and-test) · [Related projects](#related-projects) · [Code signing policy](#code-signing-policy) · [Contributing](#contributing) · [License](#license)
+[Screenshots](#screenshots) · [Using Margin](#using-margin) · [Custom keys](#custom-keys) · [Per-app settings](#per-app-settings) · [Export and import](#export-and-import) · [Linux](#linux) · [Settings file](#settings-file) · [Troubleshooting](#troubleshooting) · [How it works](#how-it-works) · [Build and test](#build-and-test) · [Related projects](#related-projects) · [Code signing policy](#code-signing-policy) · [Contributing](#contributing) · [License](#license)
 
 ## Screenshots
 
@@ -132,6 +132,7 @@ Click an edge on the touchpad map, then choose what sliding along it controls:
 | **Switch virtual desktops** | desktop to the right | desktop to the left |
 | **Custom keys** | your shortcut | your other shortcut |
 | **Scroll** | scroll up (on the top or bottom edge: right) | scroll down (left). Smooth, like dragging a scroll bar; the window under the pointer scrolls |
+| **A different action each way** | any [action](#actions), once per slide | any other action, once per slide |
 
 For **Scroll**, two more boxes: **Reverse direction (natural scrolling)** makes the page follow your finger instead, and **Keep scrolling after a quick flick** (on by default) lets a fast slide carry on and slow down after you lift your finger, like on a phone. Touching the pad stops it.
 
@@ -154,11 +155,22 @@ On Windows, while a slide runs the pointer stays still and nothing is clicked un
 
 Each corner can run a different action for **1, 2 or 3 presses** (or taps), and one more for **press and hold** (or touch and hold): keep it pressed or touched for half a second.
 
-Mute · Play / pause · Next / previous track · Screenshot · Task View / overview · Show desktop · Lock the PC · Notifications · **Open an app** · **Open a website** · **Press a shortcut** · **Run a command** · Nothing
-
 Defaults: top-left = show desktop, top-right = Task View (1 press) / notifications (2), bottom-left = lock, bottom-right = play/pause (1) / next (2) / previous (3). On the edges: left = volume, right = brightness, top = switch windows, bottom = switch virtual desktops.
 
 The **Edge size** and **Corner size** sliders change how big each zone is. The map always shows the real zones. On Windows, orange dots on the map show where your fingers are on the pad.
+
+### Actions
+
+Corners, finger taps, and edges or swipes set to *A different action each way* can run any of these:
+
+- **Media and system:** Mute · Play / pause · Next / previous track · Screenshot · Task View / overview · Show desktop · Lock the PC · Notifications
+- **The window in front:** left half of the screen · right half · maximize / restore · minimize · move to the next screen · close
+- **Your own:** **Open an app** · **Open a website** · **Press a shortcut** · **Run a command**
+- **Several actions**, one after another
+
+For **Several actions**, click **Edit actions**, then add up to 20 and put them in order. Put a **Wait** after opening an app, so it is ready for what comes next: *Open an app* `notepad`, *Wait* `800` milliseconds, *Press a shortcut* `Ctrl+V`. While a list is waiting, starting another one does nothing.
+
+Windows doesn't let Margin move or close windows of apps that run as administrator. On Linux, window actions press the default shortcuts of GNOME or KDE; if you changed those, use *Press a shortcut* instead.
 
 ### Three, four or five fingers: swipe or tap
 
@@ -170,7 +182,9 @@ Under the touchpad map is a table of gestures that work anywhere on the pad, not
 | swipe up / down | *Volume* |
 | tap | *Press a shortcut*, `Ctrl+W` to close the tab |
 
-Volume, brightness, seeking, zooming, scrolling and Alt+Tab follow your fingers for as long as you swipe. Tracks, desktops and custom keys are pressed **once per swipe**; tick **Repeat for as long as the fingers move** for more. All gestures start out as *Nothing*.
+To arrange windows, set the three-finger swipe left / right to *A different action each way*, with the right half of the screen for one direction and the left half for the other.
+
+Volume, brightness, seeking, zooming, scrolling and Alt+Tab follow your fingers for as long as you swipe. Tracks, desktops and custom keys are pressed **once per swipe**; tick **Repeat for as long as the fingers move** for more. *A different action each way* always runs once. All gestures start out as *Nothing*.
 
 **Turn off the gestures your system already has**, or both will react; Margin can't block them. On Windows 11, open *Settings > Bluetooth & devices > Touchpad* (the **Windows touchpad settings** button takes you there) and set swipes and taps to *Nothing* under *Three-finger gestures* and *Four-finger gestures*, for the ones you want to use in Margin. On Linux, GNOME, KDE and other desktops have their own three- and four-finger swipes; where they can't be turned off, use the number of fingers they leave free.
 
@@ -208,6 +222,12 @@ On Windows, any edge, corner or gesture can do something else while a particular
 </p>
 
 Margin checks which app is in front when a slide or press starts, and a slide keeps those settings until you lift your finger, even when it switches to another app (as Alt+Tab does). On Linux, per-app settings in the file are kept but not used, because Wayland has no common way to tell which app is in front.
+
+## Export and import
+
+**Export…** saves all your settings to a file, as a backup, for another computer or for a friend. **Import…** replaces your settings with the ones in such a file. The buttons are in the settings window, and on Linux at the top of the settings page.
+
+Settings can open apps and run commands, so before importing Margin lists the ones in the file. **Only import settings from someone you trust.** Your own settings are kept as `settings.before-import.json`, next to `settings.json`.
 
 ## Linux
 
@@ -291,8 +311,9 @@ Settings are saved automatically to `%APPDATA%\Margin\settings.json` on Windows 
 | `edgeDepth`, `cornerSize` | size of the edge strips and corner squares, as a fraction of the touchpad |
 | `entryStrip` | slide-in mode: how close to the edge a finger must first appear |
 | `sections` | `left`, `right`, `top`, `bottom` (use `slide`) and `topLeft`, `topRight`, `bottomLeft`, `bottomRight` (use `clicks` and `longPress`) |
-| `slide` | `off`, `volume`, `brightness`, `seek`, `zoom`, `tabs`, `tracks`, `desktops`, `custom`, `scroll` |
-| `clicks[].do` | `none`, `mute`, `playPause`, `nextTrack`, `prevTrack`, `screenshot`, `taskView`, `showDesktop`, `lock`, `notifications`, `app`, `url`, `keys`, `command` |
+| `slide` | `off`, `volume`, `brightness`, `seek`, `zoom`, `tabs`, `tracks`, `desktops`, `custom`, `scroll`, `actions` (runs the first of `clicks` for right / up, the second for left / down) |
+| `clicks[].do` | `none`, `mute`, `playPause`, `nextTrack`, `prevTrack`, `screenshot`, `taskView`, `showDesktop`, `lock`, `notifications`, `windowLeft`, `windowRight`, `maximize`, `minimize`, `nextScreen`, `closeWindow`, `app`, `url`, `keys`, `command`, `several` |
+| `clicks[].steps` | for `several`: the list of actions to run in order, each with `do` and `value`. `{ "do": "wait", "value": "500" }` waits 500 milliseconds (10 seconds at most) |
 | `clicks[].value` | the app path, address, shortcut or command line for `app`, `url`, `keys` and `command`. An address without `https://`, like `youtube.com/watch?v=...`, gets it added |
 | `threeFingerLeftRight`, `threeFingerUpDown`, `threeFingerTap` | in `sections`: the gestures with three fingers; the same with `fourFinger…` and `fiveFinger…`. Swipes use `slide`, taps the first of `clicks`. Left out: nothing |
 | `repeat` | in a swipe with `tracks`, `desktops` or `custom`: `true` presses again and again while the fingers move; left out or `false`, one swipe presses once |

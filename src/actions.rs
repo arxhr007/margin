@@ -22,7 +22,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub fn run(spec: &ClickSpec) {
     let value = spec.value.as_deref();
     match spec.action {
-        ClickAction::None => {}
+        ClickAction::None | ClickAction::Several | ClickAction::Wait => {} // the engine takes lists apart
         ClickAction::Mute => keys::tap(keys::VOLUME_MUTE, 1),
         ClickAction::PlayPause => keys::tap(keys::MEDIA_PLAY_PAUSE, 1),
         ClickAction::NextTrack => keys::tap(keys::MEDIA_NEXT, 1),
@@ -36,6 +36,12 @@ pub fn run(spec: &ClickSpec) {
                 crate::log::error(format!("Lock failed: {e}"));
             }
         }
+        ClickAction::WindowLeft
+        | ClickAction::WindowRight
+        | ClickAction::Maximize
+        | ClickAction::Minimize
+        | ClickAction::NextScreen
+        | ClickAction::CloseWindow => crate::window::run(spec.action),
         ClickAction::App => toggle_app(value),
         ClickAction::Url => open_url(value),
         ClickAction::Keys => press_shortcut(value),

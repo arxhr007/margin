@@ -149,10 +149,12 @@ pub enum SlideAction {
     Desktops,
     Custom,
     Scroll,
+    /// One action per slide or swipe: `clicks[0]` for right / up, `clicks[1]` for left / down.
+    Actions,
 }
 
 impl SlideAction {
-    pub const ALL: [SlideAction; 10] = [
+    pub const ALL: [SlideAction; 11] = [
         SlideAction::Off,
         SlideAction::Volume,
         SlideAction::Brightness,
@@ -163,10 +165,12 @@ impl SlideAction {
         SlideAction::Desktops,
         SlideAction::Custom,
         SlideAction::Scroll,
+        SlideAction::Actions,
     ];
 }
 
-/// What clicking a corner does.
+/// What clicking a corner, tapping with several fingers or one step of a list does. The order is the
+/// order of the settings drop-down.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum ClickAction {
@@ -181,14 +185,27 @@ pub enum ClickAction {
     ShowDesktop,
     Lock,
     Notifications,
+    /// The window in front fills the left half of its screen.
+    WindowLeft,
+    WindowRight,
+    /// Maximizes the window in front, or restores it when it is maximized.
+    Maximize,
+    Minimize,
+    /// Moves the window in front to the next screen.
+    NextScreen,
+    CloseWindow,
     App,
     Url,
     Keys,
     Command,
+    /// Runs [`ClickSpec::steps`] one after another.
+    Several,
+    /// Only as a step: waits `value` milliseconds, see [`wait_ms`].
+    Wait,
 }
 
 impl ClickAction {
-    pub const ALL: [ClickAction; 14] = [
+    pub const ALL: [ClickAction; 22] = [
         ClickAction::None,
         ClickAction::Mute,
         ClickAction::PlayPause,
@@ -199,11 +216,40 @@ impl ClickAction {
         ClickAction::ShowDesktop,
         ClickAction::Lock,
         ClickAction::Notifications,
+        ClickAction::WindowLeft,
+        ClickAction::WindowRight,
+        ClickAction::Maximize,
+        ClickAction::Minimize,
+        ClickAction::NextScreen,
+        ClickAction::CloseWindow,
         ClickAction::App,
         ClickAction::Url,
         ClickAction::Keys,
         ClickAction::Command,
+        ClickAction::Several,
+        ClickAction::Wait,
     ];
+
+    /// What a click, tap or swipe can be set to.
+    pub fn choices() -> impl Iterator<Item = ClickAction> {
+        Self::ALL.into_iter().filter(|a| *a != ClickAction::Wait)
+    }
+
+    /// What one step of a list can be set to.
+    pub fn step_choices() -> impl Iterator<Item = ClickAction> {
+        Self::ALL.into_iter().filter(|a| !matches!(a, ClickAction::None | ClickAction::Several))
+    }
+}
+
+/// The most steps a list of actions runs.
+pub const MAX_STEPS: usize = 20;
+const MAX_WAIT_MS: u32 = 10_000;
+
+/// How long a "Wait" step waits: "500" or "500 ms", at most ten seconds. None when it isn't a number.
+pub fn wait_ms(value: Option<&str>) -> Option<u32> {
+    let text = value.unwrap_or("").trim();
+    let number = text.strip_suffix("ms").unwrap_or(text).trim_end();
+    number.parse::<u32>().ok().map(|ms| ms.min(MAX_WAIT_MS))
 }
 
 /// How an edge slide begins.
@@ -231,9 +277,13 @@ pub enum Speed {
 pub struct ClickSpec {
     #[serde(rename = "do")]
     pub action: ClickAction,
-    /// App path, URL, key combo ("Ctrl+Shift+Esc") or command line, depending on the action.
+    /// App path, URL, key combo ("Ctrl+Shift+Esc"), command line or time, depending on the action.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+    /// The actions "Several actions" runs in order. Kept when another action is chosen, so trying one
+    /// doesn't lose the list.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<ClickSpec>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
@@ -241,7 +291,8 @@ pub struct ClickSpec {
 pub struct SectionSettings {
     /// Used by the four edges.
     pub slide: SlideAction,
-    /// Used by the four corners: index 0 = single click, 1 = double, 2 = triple.
+    /// Corners: index 0 = single click, 1 = double, 2 = triple. Finger taps: index 0. Edges and swipes
+    /// with [`SlideAction::Actions`]: index 0 = right / up, 1 = left / down.
     pub clicks: Vec<ClickSpec>,
     /// Custom keys: shortcut sent per step when sliding right / up.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -275,7 +326,26 @@ pub struct SectionSettings {
 }
 
 impl ClickSpec {
-    pub const NONE: ClickSpec = ClickSpec { action: ClickAction::None, value: None };
+    pub const NONE: ClickSpec = ClickSpec { action: ClickAction::None, value: None, steps: Vec::new() };
+
+    pub fn of(action: ClickAction) -> ClickSpec {
+        ClickSpec { action, ..Self::NONE }
+    }
+
+    pub fn with(action: ClickAction, value: &str) -> ClickSpec {
+        ClickSpec { action, value: Some(value.into()), ..Self::NONE }
+    }
+
+    /// Chooses an action. A new list starts with what was set before.
+    pub fn choose(&mut self, action: ClickAction) {
+        if action == ClickAction::Several && self.steps.is_empty() && !self.is_unset() {
+            self.steps.push(ClickSpec { steps: Vec::new(), ..self.clone() });
+        }
+        if action != self.action {
+            self.value = None;
+        }
+        self.action = action;
+    }
 
     pub fn is_unset(&self) -> bool {
         self.action == ClickAction::None
@@ -349,6 +419,7 @@ impl SectionSettings {
                 hold_modifiers: self.hold_modifiers,
                 reverse: self.reverse,
                 momentum: self.momentum,
+                clicks: self.clicks.clone(),
                 ..Self::EMPTY
             }));
         }
@@ -387,7 +458,7 @@ impl SectionSettings {
         SectionSettings {
             clicks: list
                 .iter()
-                .map(|&a| ClickSpec { action: a, value: None })
+                .map(|&a| ClickSpec::of(a))
                 .collect(),
             ..Self::EMPTY
         }
@@ -574,13 +645,45 @@ impl Settings {
         }
     }
 
+    /// Every program, command and website these settings can open, for a look before importing them.
+    #[cfg_attr(not(windows), allow(dead_code))] // on Linux the settings page makes this list
+    pub fn opens(&self) -> Vec<String> {
+        fn add(v: &SectionSettings, out: &mut Vec<String>) {
+            for spec in v.clicks.iter().chain(std::iter::once(&v.long_press)).flat_map(|c| std::iter::once(c).chain(&c.steps)) {
+                if let (ClickAction::App | ClickAction::Command | ClickAction::Url, Some(value)) = (spec.action, &spec.value) {
+                    if !value.trim().is_empty() && !out.contains(value) {
+                        out.push(value.clone());
+                    }
+                }
+            }
+            if let Some(half) = &v.second_half {
+                add(half, out);
+            }
+        }
+        let mut out = Vec::new();
+        self.sections.values().chain(self.apps.iter().flat_map(|p| p.sections.values())).for_each(|v| add(v, &mut out));
+        out
+    }
+
     /// Clamps values and makes sure every section exists. Call after loading or editing raw JSON.
     pub fn normalize(&mut self) {
         self.edge_depth = self.edge_depth.clamp(0.05, 0.25);
         self.corner_size = self.corner_size.clamp(0.08, 0.30);
         self.entry_strip = self.entry_strip.clamp(0.01, 0.10);
-        fn tidy(v: &mut SectionSettings, whole: bool) {
+        fn tidy_actions(v: &mut SectionSettings) {
             v.clicks.truncate(3);
+            for spec in v.clicks.iter_mut().chain(std::iter::once(&mut v.long_press)) {
+                // a list can't hold another list
+                spec.steps.retain(|s| !matches!(s.action, ClickAction::None | ClickAction::Several));
+                spec.steps.truncate(MAX_STEPS);
+                spec.steps.iter_mut().for_each(|s| s.steps.clear());
+            }
+        }
+        fn tidy(v: &mut SectionSettings, whole: bool) {
+            tidy_actions(v);
+            if let Some(h) = &mut v.second_half {
+                tidy_actions(h);
+            }
             if whole {
                 v.second_half = None; // only edges split
             } else if let Some(h) = &mut v.second_half {
@@ -695,6 +798,32 @@ pub fn modified_ms() -> u64 {
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Reads settings someone exported. Whether Margin is on stays as it is now.
+pub fn import(text: &str, current: &Settings) -> Result<Settings, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(&strip_jsonc(text.trim_start_matches('\u{feff}'))).map_err(|e| format!("The file has an error: {e}"))?;
+    if !value.get("sections").is_some_and(|s| s.is_object()) {
+        return Err("This isn't a file with Margin settings.".into());
+    }
+    let mut new = parse(text).map_err(|e| format!("Margin can't read these settings: {e}"))?;
+    new.normalize();
+    new.enabled = current.enabled;
+    Ok(new)
+}
+
+/// Where the settings from before an import are kept.
+pub fn before_import_path() -> PathBuf {
+    directory().join("settings.before-import.json")
+}
+
+/// Writes the settings to any file: an export, or the copy kept before an import.
+pub fn write_to(settings: &Settings, path: &std::path::Path) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, serde_json::to_string_pretty(settings).map_err(std::io::Error::other)?)
 }
 
 /// Saves the settings, reporting any error to the caller.
@@ -896,17 +1025,91 @@ mod tests {
     }
 
     #[test]
-    fn enum_order_matches_csharp() {
-        // The drop-down index is the enum index, so the order is part of the file format contract.
-        assert_eq!(SlideAction::Custom as usize, 8);
-        assert_eq!(SlideAction::Tabs as usize, 5);
-        assert_eq!(ClickAction::Command as usize, 13);
+    fn all_lists_every_action_in_drop_down_order() {
+        // the slide drop-down's index is the enum index
         for (i, a) in SlideAction::ALL.iter().enumerate() {
             assert_eq!(*a as usize, i);
         }
         for (i, a) in ClickAction::ALL.iter().enumerate() {
             assert_eq!(*a as usize, i);
         }
+    }
+
+    #[test]
+    fn lists_of_actions_are_saved_and_tidied() {
+        let mut st = parse(
+            r#"{ "sections": { "fourFingerTap": { "clicks": [ { "do": "several", "steps": [
+                { "do": "app", "value": "notepad" }, { "do": "wait", "value": "500" }, { "do": "none" },
+                { "do": "several", "steps": [ { "do": "mute" } ] }, { "do": "windowLeft", "steps": [ { "do": "mute" } ] } ] } ] },
+              "left": { "slide": "actions", "clicks": [ { "do": "maximize" }, { "do": "minimize" } ] } } }"#,
+        )
+        .unwrap();
+        st.normalize();
+        let spec = st.section(Section::FourTap).corner_slot(0);
+        assert_eq!(spec.action, ClickAction::Several);
+        let expected = [
+            ClickSpec::with(ClickAction::App, "notepad"),
+            ClickSpec::with(ClickAction::Wait, "500"),
+            ClickSpec::of(ClickAction::WindowLeft),
+        ];
+        assert_eq!(spec.steps, expected, "no empty steps and no lists in a list");
+        let again = parse(&serde_json::to_string(&st).unwrap()).unwrap();
+        assert_eq!(again, st);
+        assert!(!serde_json::to_string(&Settings::default()).unwrap().contains("steps"), "left out when unused");
+        // splitting an edge gives both halves its actions
+        let left = st.section_mut(Section::Left);
+        left.set_split(true);
+        assert_eq!(left.half(true).corner_slot(1).action, ClickAction::Minimize);
+    }
+
+    #[test]
+    fn a_new_list_starts_with_the_action_before_it_and_survives_trying_another() {
+        let mut spec = ClickSpec::with(ClickAction::App, "notepad");
+        spec.choose(ClickAction::Several);
+        assert_eq!(spec.steps, [ClickSpec::with(ClickAction::App, "notepad")]);
+        assert_eq!(spec.value, None);
+        spec.choose(ClickAction::Mute);
+        spec.choose(ClickAction::Several);
+        assert_eq!(spec.steps, [ClickSpec::with(ClickAction::App, "notepad")]);
+        let mut empty = ClickSpec::NONE;
+        empty.choose(ClickAction::Several);
+        assert_eq!(empty.steps, []);
+    }
+
+    #[test]
+    fn importing_checks_the_file_and_shows_what_it_can_open() {
+        let mut mine = Settings { enabled: false, ..Settings::default() };
+        mine.normalize();
+        assert!(import("{ \"name\": \"package\" }", &mine).is_err(), "some other JSON file");
+        assert!(import("not json", &mine).is_err());
+        assert!(import(r#"{ "sections": { "left": { "slide": "teleport" } } }"#, &mine).is_err(), "from a newer Margin");
+        let new = import(
+            r#"{ // shared by a friend
+                "enabled": true, "speed": "fast",
+                "sections": {
+                    "topLeft": { "clicks": [ { "do": "several", "steps": [ { "do": "command", "value": "calc" }, { "do": "keys", "value": "Ctrl+V" } ] } ],
+                                 "longPress": { "do": "app", "value": "notepad" } },
+                    "left": { "slide": "actions", "secondHalf": { "slide": "actions", "clicks": [ { "do": "url", "value": "example.com" } ] } }
+                },
+                "apps": [ { "app": "vlc", "sections": { "threeFingerTap": { "clicks": [ { "do": "command", "value": "shutdown /s" }, { "do": "command", "value": "calc" } ] } } } ] }"#,
+            &mine,
+        )
+        .unwrap();
+        assert!(!new.enabled, "Margin stays off");
+        assert_eq!(new.speed, Speed::Fast);
+        assert_eq!(new.opens(), ["calc", "notepad", "example.com", "shutdown /s"]);
+        assert_eq!(import(&serde_json::to_string(&new).unwrap(), &mine).unwrap(), new, "an export imports again");
+        assert!(Settings::default().opens().is_empty());
+    }
+
+    #[test]
+    fn waits_are_milliseconds() {
+        assert_eq!(wait_ms(Some("500")), Some(500));
+        assert_eq!(wait_ms(Some(" 250 ms ")), Some(250));
+        assert_eq!(wait_ms(Some("999999")), Some(10_000));
+        assert_eq!(wait_ms(Some("soon")), None);
+        assert_eq!(wait_ms(Some("-5")), None);
+        assert_eq!(wait_ms(None), None);
     }
 
     #[test]
@@ -1020,7 +1223,7 @@ mod tests {
     fn long_press_is_read_written_and_left_out_when_unset() {
         let mut st = Settings::default();
         assert!(!serde_json::to_string(&st).unwrap().contains("longPress"), "unset: not written");
-        st.section_mut(Section::BottomLeft).long_press = ClickSpec { action: ClickAction::Url, value: Some("example.com".into()) };
+        st.section_mut(Section::BottomLeft).long_press = ClickSpec::with(ClickAction::Url, "example.com");
         let text = serde_json::to_string_pretty(&st).unwrap();
         assert!(text.contains("\"longPress\""));
         let back = parse(&text).unwrap();
@@ -1122,7 +1325,7 @@ mod tests {
         let v = st.section_mut(Section::gesture(4, Some(false)).unwrap());
         v.slide = SlideAction::Custom;
         v.repeat = true;
-        *st.section_mut(Section::FourTap).corner_slot_mut(0) = ClickSpec { action: ClickAction::Keys, value: Some("Ctrl+W".into()) };
+        *st.section_mut(Section::FourTap).corner_slot_mut(0) = ClickSpec::with(ClickAction::Keys, "Ctrl+W");
         let json = serde_json::to_string(&st).unwrap();
         assert!(json.contains("\"fourFingerLeftRight\"") && json.contains("\"repeat\":true"), "{json}");
         let mut back = parse(&json).unwrap();

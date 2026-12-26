@@ -28,6 +28,7 @@ const TIMER_SAVE: usize = 2;
 const TIMER_WATCH: usize = 3;
 const TIMER_HOLD: usize = 4;
 const TIMER_MOMENTUM: usize = 5;
+const TIMER_STEP: usize = 6;
 const SAVE_DELAY_MS: u32 = 400;
 /// How often settings.json is checked for changes made outside Margin (by hand, or a synced copy).
 const WATCH_MS: u32 = 1000;
@@ -332,6 +333,12 @@ fn run_effect(effect: Effect) {
         Effect::StopMomentumTimer => unsafe {
             let _ = KillTimer(main_hwnd(), TIMER_MOMENTUM);
         },
+        Effect::StartStepTimer(ms) => unsafe {
+            SetTimer(main_hwnd(), TIMER_STEP, ms, None);
+        },
+        Effect::StopStepTimer => unsafe {
+            let _ = KillTimer(main_hwnd(), TIMER_STEP);
+        },
     }
 }
 
@@ -496,6 +503,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             TIMER_MOMENTUM => {
                 with(|s| {
                     s.engine.momentum_tick(&RealEnv);
+                    s.engine_done();
+                });
+            }
+            TIMER_STEP => {
+                let _ = KillTimer(hwnd, TIMER_STEP);
+                with(|s| {
+                    s.engine.step_timer_fired();
                     s.engine_done();
                 });
             }

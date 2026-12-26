@@ -1,6 +1,6 @@
 [package]
 name = "margin"
-version = "0.9.1"
+version = "0.10.0"
 edition = "2021"
 description = "Assign controls to the edges and corners of your touchpad (Windows and Linux)"
 license = "MIT"
@@ -17,6 +17,7 @@ libc = "0.2"
 version = "0.58"
 features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_System_Com",
