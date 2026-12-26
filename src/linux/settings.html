@@ -68,6 +68,11 @@
   .center { fill: var(--muted); font-size: 4.4px; text-anchor: middle; pointer-events: none; }
   .note { font-size: 13px; color: var(--muted); }
   input[type=range] { width: 150px; }
+  .steps { margin: 8px 0; padding-left: 22px; }
+  .steps li { margin: 0 0 8px; }
+  .steps li::marker { color: inherit; }
+  .steps li > div:first-child { display: inline-block; width: calc(100% - 118px); vertical-align: top; }
+  .steps li > button { min-width: 34px; padding-left: 8px; padding-right: 8px; }
 </style>
 </head>
 <body>
@@ -84,6 +89,11 @@
       <label class="inline"><input type="checkbox" id="allClick"> Every corner needs a click (untick: a tap is enough)</label>
     </div>
     <p class="hint">On Linux, a slide starts by bringing a finger in from the laptop body onto the edge (no click). Corners need a click unless you untick "Needs a click" (then a tap is enough). Corner presses and taps also reach the app under the pointer, because Margin only listens to the touchpad. Click a section on the map, or a gesture under it, to change it. Changes are saved and applied automatically.</p>
+    <div class="row" style="margin-top:10px">
+      <button type="button" id="export">Export settings…</button>
+      <button type="button" id="import">Import settings…</button>
+      <input type="file" id="importFile" accept=".json,application/json" hidden>
+    </div>
     <p class="hint" id="apps-note" hidden>Per-app settings in this file are set up in the Windows version; on Linux the settings for all apps are used.</p>
   </section>
   <div class="cols">
@@ -106,14 +116,23 @@ const SLIDES = [
   ["off", "Nothing (normal touchpad)", ""], ["volume", "Volume", "Volume"], ["brightness", "Screen brightness", "Brightness"],
   ["seek", "Seek video / audio", "Seek"], ["zoom", "Zoom in / out", "Zoom"], ["tabs", "Switch windows (Alt+Tab)", "Windows"],
   ["tracks", "Previous / next track", "Tracks"], ["desktops", "Switch virtual desktops (Ctrl+Super+arrows)", "Desktops"], ["custom", "Custom keys…", "Keys"], ["scroll", "Scroll (like a scroll bar)", "Scroll"],
+  ["actions", "A different action each way…", "Actions"],
 ];
 const CLICKS = [
   ["none", "Nothing", ""], ["mute", "Mute / unmute", "Mute"], ["playPause", "Play / pause", "Play"], ["nextTrack", "Next track", "Next"],
   ["prevTrack", "Previous track", "Prev"], ["screenshot", "Screenshot (Print Screen key)", "Snip"], ["taskView", "Overview (Super key)", "Overview"],
   ["showDesktop", "Show desktop (Super+D)", "Desktop"], ["lock", "Lock the screen", "Lock"], ["notifications", "Notifications (Super+N)", "Notifs"],
+  ["windowLeft", "Window: left half of the screen", "Left"], ["windowRight", "Window: right half of the screen", "Right"],
+  ["maximize", "Window: maximize", "Max"], ["minimize", "Window: minimize", "Min"],
+  ["nextScreen", "Window: move to the next screen", "Screen"], ["closeWindow", "Window: close", "Close"],
   ["app", "Run a program…", "App"], ["url", "Open a website…", "Url"], ["keys", "Press a shortcut…", "Keys"], ["command", "Run a command…", "Run"],
+  ["several", "Several actions…", "List"], ["wait", "Wait…", "Wait"],
 ];
-const NEEDS_VALUE = { app: "e.g. firefox or /usr/bin/gimp", url: "e.g. https://youtube.com", keys: "e.g. Ctrl+Shift+Esc", command: "e.g. notify-send hello" };
+const CHOICES = CLICKS.filter(c => c[0] !== "wait");
+const STEP_CHOICES = CLICKS.filter(c => c[0] !== "none" && c[0] !== "several");
+const WINDOW_ACTIONS = new Set(["windowLeft", "windowRight", "maximize", "minimize", "nextScreen", "closeWindow"]);
+const MAX_STEPS = 20;
+const NEEDS_VALUE = { app: "e.g. firefox or /usr/bin/gimp", url: "e.g. https://youtube.com", keys: "e.g. Ctrl+Shift+Esc", command: "e.g. notify-send hello", wait: "milliseconds, e.g. 500" };
 const PRESETS = [
   ["Alt+Tab: switch windows", "Alt+Tab", "Alt+Shift+Tab", true],
   ["Ctrl+Tab: switch browser tabs", "Ctrl+Tab", "Ctrl+Shift+Tab", false],
@@ -145,9 +164,10 @@ function section(key) {
 }
 // Corner editor slots: 0-2 are 1-3 clicks, HOLD_SLOT is press and hold (`longPress`).
 const HOLD_SLOT = 3;
-const peekSlot = (s, i) => (i === HOLD_SLOT ? s.longPress : s.clicks[i]) || { do: "none" };
+const peekSlot = (s, i) => (i === HOLD_SLOT ? s.longPress : (s.clicks || [])[i]) || { do: "none" };
 function slot(s, i) {
   if (i === HOLD_SLOT) return s.longPress || (s.longPress = { do: "none" });
+  s.clicks = s.clicks || [];
   while (s.clicks.length <= i) s.clicks.push({ do: "none" });
   return s.clicks[i];
 }
@@ -181,6 +201,7 @@ function setSplit(k, on) {
   if (s.secondHalf) return;
   const copy = { slide: s.slide };
   for (const f of ["forward", "back", "holdModifiers", "reverse", "momentum"]) if (s[f] !== undefined) copy[f] = s[f];
+  if (s.clicks.length) copy.clicks = JSON.parse(JSON.stringify(s.clicks));
   s.secondHalf = copy;
 }
 
@@ -230,9 +251,12 @@ function renderPad() {
 }
 
 // What a gesture does, for its cell. There is room for the shortcut itself.
+const brief = c => (c.do === "keys" && c.value ? c.value : (CLICKS.find(x => x[0] === c.do) || [])[2] || "");
 function gestureSummary(k) {
-  const s = section(k), c = peekSlot(s, 0);
-  if (isTap(k)) return c.do === "keys" && c.value ? c.value : (CLICKS.find(x => x[0] === c.do) || [])[2] || "";
+  const s = section(k);
+  if (isTap(k)) return brief(peekSlot(s, 0));
+  // in reading order: left / right, up / down
+  if (s.slide === "actions") return (isVertical(k) ? [0, 1] : [1, 0]).map(i => brief(peekSlot(s, i))).filter(Boolean).join(" / ");
   return s.slide === "custom" && s.forward ? s.forward : summary(k);
 }
 
@@ -252,9 +276,28 @@ function option(list, value) {
 
 function clickChoice(s, i) {
   const c = peekSlot(s, i);
-  let h = `<select data-slot="${i}" class="act">${option(CLICKS, c.do || "none")}</select>`;
-  if (NEEDS_VALUE[c.do]) h += `<input type="text" data-val="${i}" class="val" placeholder="${NEEDS_VALUE[c.do]}" value="${esc(c.value || "")}" spellcheck="false" style="margin-top:6px">`;
+  let h = `<select data-slot="${i}" class="act">${option(CHOICES, c.do || "none")}</select>${valueBox(c, i)}`;
+  if (c.do === "several") {
+    const steps = c.steps || [];
+    h += `<ol class="steps">${steps.map((step, j) => `<li><div><select data-slot="${i}" data-step="${j}" class="act" aria-label="Action ${j + 1}">${option(STEP_CHOICES, step.do)}</select>${valueBox(step, i, j)}</div>
+      <button type="button" data-move="-1" data-slot="${i}" data-step="${j}" aria-label="Move action ${j + 1} up" title="Move up"${j ? "" : " disabled"}>↑</button>
+      <button type="button" data-move="1" data-slot="${i}" data-step="${j}" aria-label="Move action ${j + 1} down" title="Move down"${j + 1 < steps.length ? "" : " disabled"}>↓</button>
+      <button type="button" data-move="0" data-slot="${i}" data-step="${j}" aria-label="Remove action ${j + 1}" title="Remove">✕</button></li>`).join("")}</ol>
+      <button type="button" data-add="${i}"${steps.length < MAX_STEPS ? "" : " disabled"}>Add an action</button>
+      <p class="hint">They run one after another. Put a Wait after starting a program, so it is ready for the next action.</p>`;
+  }
   return h;
+}
+function valueBox(c, i, j = "") {
+  if (!NEEDS_VALUE[c.do]) return "";
+  const box = `<input type="text" id="val${i}-${j}" data-val="${i}" data-step="${j}" class="val" placeholder="${NEEDS_VALUE[c.do]}" value="${esc(c.value || "")}" spellcheck="false">`;
+  return `<div class="keyrow" style="margin-top:6px">${box}${c.do === "keys" ? `<button type="button" data-rec="val${i}-${j}">Record</button>` : ""}</div>`;
+}
+// The action a control in the editor belongs to: a slot, or one step of its list.
+const peekAction = (s, d) => (d.step ? (peekSlot(s, +(d.slot ?? d.val)).steps || [])[+d.step] : peekSlot(s, +(d.slot ?? d.val))) || { do: "none" };
+function windowHint(s, slots) {
+  const used = slots.map(i => peekSlot(s, i)).flatMap(c => (c.do === "several" ? c.steps || [] : [c]));
+  return used.some(c => WINDOW_ACTIONS.has(c.do)) ? `<p class="hint">Window actions press your desktop's default shortcuts (GNOME's or KDE's). If you changed those, use "Press a shortcut" instead.</p>` : "";
 }
 
 function renderEditor() {
@@ -263,7 +306,7 @@ function renderEditor() {
   const s = isCorner(selected) ? section(selected) : halfOf(selected, half);
   let h = `<h2>${NAMES[selected]}${split ? ", " + HALF_NAMES(selected)[half].toLowerCase() : ""}</h2>`;
   if (isTap(selected)) {
-    h += `<div class="field"><span>A quick tap with these fingers:</span>${clickChoice(s, 0)}</div>`;
+    h += `<div class="field"><span>A quick tap with these fingers:</span>${clickChoice(s, 0)}</div>${windowHint(s, [0])}`;
     h += `<p class="hint">Touch the touchpad with all the fingers and lift them again, without pressing it down or moving them.</p>`;
   } else if (!isCorner(selected)) {
     if (!isGesture(selected)) h += `<label class="inline"><input type="checkbox" id="split"${split ? " checked" : ""}> Split in two halves, each with its own action</label>`;
@@ -280,12 +323,17 @@ function renderEditor() {
       h += `<p class="hint">Click Record, then press the keys. Your desktop keeps some combos (Alt+Tab, Super+…) to itself, so type those instead, like Alt+Tab or Ctrl+Super+Right. ${isGesture(selected) ? "" : "Each step of the slide presses the shortcut once. "}"Hold shared modifiers" keeps Alt down until you lift your finger, like holding Alt while pressing Tab.</p>`;
     }
     const vertical = isVertical(selected);
+    if (s.slide === "actions") {
+      const verb = isGesture(selected) ? "Swipe " : "Slide ";
+      (vertical ? ["up", "down"] : ["right", "left"]).forEach((way, i) => { h += `<div class="field"><span>${verb + way}:</span>${clickChoice(s, i)}</div>`; });
+      h += windowHint(s, [0, 1]);
+    }
     const direction = s.slide === "scroll"
       ? (vertical
         ? (s.reverse ? "Slide up to scroll down, down to scroll up, like moving the page itself." : "Slide up to scroll up, down to scroll down, like dragging a scroll bar.")
         : (s.reverse ? "Slide right to scroll left, left to scroll right." : "Slide right to scroll right, left to scroll left.")) + " The window under the pointer scrolls."
       : (vertical ? "Slide up for more / next, down for less / previous." : "Slide right for forward / next, left for back / previous.");
-    h += `<p class="hint">${isGesture(selected) ? direction.replaceAll("Slide", "Swipe") : direction}</p>`;
+    if (s.slide !== "actions") h += `<p class="hint">${isGesture(selected) ? direction.replaceAll("Slide", "Swipe") : direction}</p>`;
     if (s.slide === "scroll") {
       h += `<label class="inline"><input type="checkbox" id="reverse"${s.reverse ? " checked" : ""}> Reverse direction (natural scrolling)</label><br>`;
       h += `<label class="inline"><input type="checkbox" id="momentum"${s.momentum !== false ? " checked" : ""}> Keep scrolling after a quick flick</label>`;
@@ -302,6 +350,7 @@ function renderEditor() {
     for (let i = 0; i <= HOLD_SLOT; i++) {
       h += `<div class="field"><span>${i === HOLD_SLOT ? hold : i === 0 ? one : i + 1 + many}</span>${clickChoice(s, i)}</div>`;
     }
+    h += windowHint(s, [0, 1, 2, HOLD_SLOT]);
     h += click
       ? `<p class="hint">This corner reacts only to a real press, never to a tap. Press and hold means keeping the touchpad pressed for half a second; on Linux the app under the pointer also sees that press. Untick "Needs a click" if your touchpad doesn't click here (many only click near the bottom).</p>`
       : `<p class="hint">A tap is a quick touch that doesn't move away. Touch and hold means resting the finger still for half a second. On Linux the app under the pointer also sees the tap. Unused corners stay a normal touchpad.</p>`;
@@ -319,9 +368,12 @@ function renderEditor() {
 function esc(t) { return String(t).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]); }
 
 function markBad(el) {
-  const isKeys = el.id === "fwd" || el.id === "back" || (el.dataset.val !== undefined && peekSlot(section(selected), +el.dataset.val).do === "keys");
-  el.classList.toggle("bad", isKeys && el.value.trim() !== "" && !validShortcut(el.value));
+  const kind = el.dataset.val === undefined ? "keys" : peekAction(editing(), el.dataset).do;
+  const ok = kind === "keys" ? validShortcut(el.value) : kind === "wait" ? /^\d+\s*(ms)?$/.test(el.value.trim()) : true;
+  el.classList.toggle("bad", el.value.trim() !== "" && !ok);
 }
+// What the editor shows: a section, or the chosen half of a split edge.
+const editing = () => (isCorner(selected) ? section(selected) : halfOf(selected, half));
 
 function status(text, bad) { const s = $("#status"); s.textContent = text; s.className = bad ? "err" : ""; }
 
@@ -379,6 +431,46 @@ function showEnabled() {
   $("#enabledText").textContent = S.enabled ? "Margin is on" : "Margin is off";
   $("#enabledLabel").classList.toggle("on", !!S.enabled);
 }
+$("#export").onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(S, null, 2)], { type: "application/json" }));
+  a.download = "margin-settings.json";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+};
+$("#import").onclick = () => $("#importFile").click();
+$("#importFile").onchange = async e => {
+  const file = e.target.files[0];
+  e.target.value = ""; // choosing the same file again counts too
+  if (file) importSettings(await file.text());
+};
+// Settings from someone else can start programs, so the question names them.
+function opensIn(value, out = []) {
+  if (Array.isArray(value)) value.forEach(v => opensIn(v, out));
+  else if (value && typeof value === "object") {
+    if (["app", "command", "url"].includes(value.do) && value.value && !out.includes(value.value)) out.push(String(value.value));
+    Object.values(value).forEach(v => opensIn(v, out));
+  }
+  return out;
+}
+async function importSettings(text) {
+  let list;
+  try { list = opensIn(JSON.parse(text)); } catch (e) { status("Not imported. The file has an error: " + e.message, true); return; }
+  let q = "Replace all your settings with the ones in this file?\n\nA copy of yours is kept as settings.before-import.json, next to settings.json.";
+  if (list.length) {
+    q += "\n\nThe new settings can open or run the following. Only go on if you trust where the file came from:\n" + list.slice(0, 12).map(x => "\n• " + (x.length > 150 ? x.slice(0, 150) + "…" : x).replace(/[\u0000-\u001f]/g, " ")).join("");
+    if (list.length > 12) q += `\n• and ${list.length - 12} more`;
+  }
+  if (!confirm(q)) return;
+  clearTimeout(saveTimer);
+  await save(); // an edit that was about to be saved belongs in the copy
+  try {
+    const r = await fetch("/api/import", { method: "POST", headers: { "X-Margin-Token": TOKEN, "Content-Type": "application/json" }, body: text });
+    if (!r.ok) { status("Not imported. " + (await r.text()), true); return; }
+    await load();
+    status("Imported. Changes apply within a second.");
+  } catch (e) { status("Not imported: " + e, true); }
+}
 $("#speed").onchange = e => { S.speed = e.target.value; changed(); };
 $("#edgeDepth").oninput = e => { S.edgeDepth = e.target.value / 100; $("#edgeVal").textContent = e.target.value + "%"; changed(); };
 $("#cornerSize").oninput = e => { S.cornerSize = e.target.value / 100; $("#cornerVal").textContent = e.target.value + "%"; changed(); };
@@ -415,9 +507,12 @@ $("#editor").addEventListener("change", e => {
     showAllClick(); changed(); renderEditor();
   }
   else if (t.classList.contains("act")) {
-    const c = slot(s, +t.dataset.slot);
+    const whole = slot(s, +t.dataset.slot), c = t.dataset.step ? whole.steps[+t.dataset.step] : whole;
+    // a new list starts with what was set before
+    if (t.value === "several" && !(c.steps || []).length) c.steps = c.do && c.do !== "none" ? [{ do: c.do, value: c.value }] : [];
+    if (c.do !== t.value) delete c.value;
     c.do = t.value;
-    if (!NEEDS_VALUE[t.value]) delete c.value;
+    if (c.do === "wait") c.value = "500";
     changed(); renderEditor();
   }
 });
@@ -425,10 +520,26 @@ $("#editor").addEventListener("input", e => {
   const t = e.target, s = isCorner(selected) ? section(selected) : halfOf(selected, half);
   if (t.id === "fwd" || t.id === "back") { s[t.id === "fwd" ? "forward" : "back"] = t.value.trim() || undefined; markBad(t); changed(); }
   else if (t.classList.contains("val")) {
-    slot(s, +t.dataset.val).value = t.value.trim() || undefined; markBad(t); changed();
+    const c = slot(s, +t.dataset.val);
+    (t.dataset.step ? c.steps[+t.dataset.step] : c).value = t.value.trim() || undefined; markBad(t); changed();
   }
 });
 $("#editor").addEventListener("click", e => {
+  const b = e.target.closest("[data-add], [data-move]");
+  if (b) {
+    const i = +(b.dataset.add ?? b.dataset.slot), c = slot(editing(), i), steps = c.steps || (c.steps = []);
+    let at = steps.length;
+    if (b.dataset.add !== undefined) steps.push({ do: "keys" });
+    else {
+      const j = +b.dataset.step, by = +b.dataset.move;
+      const [step] = steps.splice(j, 1);
+      if (by) steps.splice(j + by, 0, step);
+      at = by ? j + by : Math.min(j, steps.length - 1);
+    }
+    changed(); renderEditor();
+    ($(`#editor select[data-slot="${i}"][data-step="${at}"]`) || $(`[data-add="${i}"]`)).focus();
+    return;
+  }
   const id = e.target.dataset?.rec;
   if (!id) return;
   const input = $("#" + id);

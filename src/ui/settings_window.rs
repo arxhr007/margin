@@ -10,7 +10,7 @@ use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_PATHMUSTEXIST, OPENFILENAMEW};
+use windows::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW};
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow, SystemParametersInfoForDpi};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
@@ -33,6 +33,8 @@ const ID_PROFILE: u16 = 104;
 const ID_ADD_APP: u16 = 105;
 const ID_REMOVE_APP: u16 = 106;
 const ID_FULLSCREEN: u16 = 107;
+const ID_EXPORT: u16 = 108;
+const ID_IMPORT: u16 = 109;
 const ID_SLIDE: u16 = 200;
 const ID_PRESET: u16 = 201;
 const ID_FWD_BOX: u16 = 202;
@@ -124,6 +126,8 @@ struct Ui {
     profile: HWND,
     add_app: HWND,
     remove_app: HWND,
+    export: HWND,
+    import: HWND,
     pad: HWND,
     group: HWND,
     edge_trk: HWND,
@@ -349,6 +353,8 @@ fn create() {
                 profile: HWND::default(),
                 add_app: HWND::default(),
                 remove_app: HWND::default(),
+                export: HWND::default(),
+                import: HWND::default(),
                 pad: HWND::default(),
                 group: HWND::default(),
                 edge_trk: HWND::default(),
@@ -439,6 +445,8 @@ fn create_controls(hwnd: HWND) {
     let profile = make_child(hwnd, w!("COMBOBOX"), "", CBS_DROPDOWNLIST | WS_VSCROLL.0 | tab, 0, ID_PROFILE, font);
     let add_app = make_child(hwnd, w!("BUTTON"), "Add an app\u{2026}", BS_PUSHBUTTON | tab, 0, ID_ADD_APP, font);
     let remove_app = make_child(hwnd, w!("BUTTON"), "Remove", BS_PUSHBUTTON | tab, 0, ID_REMOVE_APP, font);
+    let export = make_child(hwnd, w!("BUTTON"), "Export\u{2026}", BS_PUSHBUTTON | tab, 0, ID_EXPORT, font);
+    let import = make_child(hwnd, w!("BUTTON"), "Import\u{2026}", BS_PUSHBUTTON | tab, 0, ID_IMPORT, font);
 
     LOADING.with(|l| l.set(true));
     unsafe {
@@ -483,6 +491,8 @@ fn create_controls(hwnd: HWND) {
         u.profile = profile;
         u.add_app = add_app;
         u.remove_app = remove_app;
+        u.export = export;
+        u.import = import;
         u.enabled = enabled;
         u.activation = activation;
         u.speed = speed;
@@ -564,6 +574,9 @@ fn layout(hwnd: HWND) {
     move_to(profile, m + px(95.0, s), r3, px(200.0, s), px(220.0, s));
     move_to(add_app, m + px(305.0, s), r3 - px(1.0, s), px(110.0, s), px(26.0, s));
     move_to(remove_app, m + px(423.0, s), r3 - px(1.0, s), px(80.0, s), px(26.0, s));
+    let (export, import) = ui(|u| (u.export, u.import)).unwrap_or_default();
+    move_to(export, cw - m - px(168.0, s), r3 - px(1.0, s), px(80.0, s), px(26.0, s));
+    move_to(import, cw - m - px(80.0, s), r3 - px(1.0, s), px(80.0, s), px(26.0, s));
 
     // footer
     let tip_h = px(20.0, s);
@@ -1322,6 +1335,8 @@ fn on_command(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
                 }
             }
         }
+        ID_EXPORT if code == 0 => export_settings(hwnd),
+        ID_IMPORT if code == 0 => import_settings(hwnd),
         ID_REMOVE_APP if code == 0 => {
             if let Some(name) = selected_profile() {
                 let question = wide(&format!("Remove the settings for {name}? It will use the settings for all apps again."));
@@ -1535,10 +1550,78 @@ fn post_rebuild(hwnd: HWND) {
     }
 }
 
+fn message(owner: HWND, text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
+    let text = wide(text);
+    unsafe { MessageBoxW(owner, PCWSTR(text.as_ptr()), w!("Margin"), style) }
+}
+
+fn export_settings(hwnd: HWND) {
+    let Some(path) = ask_for_file(hwnd, "Export the settings", SETTINGS_FILES, Some("margin-settings.json")) else { return };
+    let Some(st) = app::read_settings(|s| s.clone()) else { return };
+    if let Err(e) = settings::write_to(&st, path.as_ref()) {
+        message(hwnd, &format!("The settings could not be exported: {e}"), MB_OK | MB_ICONERROR);
+    }
+}
+
+fn import_settings(hwnd: HWND) {
+    let Some(path) = ask_for_file(hwnd, "Import settings", SETTINGS_FILES, None) else { return };
+    let Some(current) = app::read_settings(|s| s.clone()) else { return };
+    let read = std::fs::read_to_string(&path).map_err(|e| format!("The file can't be read: {e}"));
+    let new = match read.and_then(|text| settings::import(&text, &current)) {
+        Ok(new) => new,
+        Err(e) => {
+            message(hwnd, &e, MB_OK | MB_ICONERROR);
+            return;
+        }
+    };
+    let copy = settings::before_import_path();
+    let question = import_question(&new.opens(), &copy.display().to_string());
+    if message(hwnd, &question, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES {
+        return;
+    }
+    if let Err(e) = settings::write_to(&current, &copy) {
+        message(hwnd, &format!("Nothing was imported, because your settings could not be copied first: {e}"), MB_OK | MB_ICONERROR);
+        return;
+    }
+    app::edit_settings(|s| *s = new);
+    PROFILE.with(|p| *p.borrow_mut() = None);
+    STEPS.with(|s| s.set(None));
+    app::settings_changed();
+    reload();
+}
+
+/// Settings from someone else can start programs, so the question names them.
+fn import_question(opens: &[String], copy: &str) -> String {
+    const SHOWN: usize = 12;
+    let mut text = format!("Replace all your settings with the ones in this file?\n\nA copy of yours is kept as {copy}");
+    if !opens.is_empty() {
+        text += "\n\nThe new settings can open or run the following. Only go on if you trust where the file came from:\n";
+        for o in opens.iter().take(SHOWN) {
+            let line: String = o.chars().map(|c| if c.is_control() { ' ' } else { c }).take(150).collect();
+            let more = if o.chars().count() > 150 { "\u{2026}" } else { "" };
+            text += &format!("\n\u{2022} {line}{more}");
+        }
+        if opens.len() > SHOWN {
+            text += &format!("\n\u{2022} and {} more", opens.len() - SHOWN);
+        }
+    }
+    text
+}
+
+const SETTINGS_FILES: &str = "Margin settings\0*.json\0All files\0*.*\0\0";
+
 fn browse_for_app(owner: HWND) -> Option<String> {
+    ask_for_file(owner, "Choose an app", "Programs\0*.exe;*.lnk\0All files\0*.*\0\0", None)
+}
+
+/// Asks for an existing file, or for a new one when `save_as` suggests a name.
+fn ask_for_file(owner: HWND, title: &str, filter: &str, save_as: Option<&str>) -> Option<String> {
     let mut file = [0u16; 1024];
-    let filter: Vec<u16> = "Programs\0*.exe;*.lnk\0All files\0*.*\0\0".encode_utf16().collect();
-    let title = wide("Choose an app");
+    for (to, from) in file.iter_mut().zip(save_as.unwrap_or("").encode_utf16()) {
+        *to = from;
+    }
+    let filter: Vec<u16> = filter.encode_utf16().collect();
+    let title = wide(title);
     let mut ofn = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: owner,
@@ -1546,10 +1629,11 @@ fn browse_for_app(owner: HWND) -> Option<String> {
         lpstrFile: PWSTR(file.as_mut_ptr()),
         nMaxFile: file.len() as u32,
         lpstrTitle: PCWSTR(title.as_ptr()),
-        Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST,
+        lpstrDefExt: if save_as.is_some() { w!("json") } else { PCWSTR::null() },
+        Flags: OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | if save_as.is_some() { OFN_OVERWRITEPROMPT } else { OFN_FILEMUSTEXIST },
         ..Default::default()
     };
-    if unsafe { GetOpenFileNameW(&mut ofn) }.as_bool() {
+    if unsafe { if save_as.is_some() { GetSaveFileNameW(&mut ofn) } else { GetOpenFileNameW(&mut ofn) } }.as_bool() {
         let len = file.iter().position(|&c| c == 0).unwrap_or(file.len());
         Some(String::from_utf16_lossy(&file[..len]))
     } else {
@@ -1769,7 +1853,7 @@ fn rebuild_for_dpi(hwnd: HWND, dpi: u32) {
     let fixed: Vec<HWND> = ui(|u| {
         let mut all = std::mem::take(&mut u.fixed);
         all.extend([u.enabled, u.activation, u.speed, u.startup, u.fullscreen, u.pad, u.group, u.edge_trk, u.corner_trk, u.tip]);
-        all.extend([u.profile, u.add_app, u.remove_app]);
+        all.extend([u.profile, u.add_app, u.remove_app, u.export, u.import]);
         all
     })
     .unwrap_or_default();

@@ -70,6 +70,8 @@ fn random_token() -> String {
 pub trait Store {
     fn load(&self) -> Settings;
     fn save(&self, s: &Settings) -> Result<(), String>;
+    /// Keeps the settings an import is about to replace.
+    fn keep_copy(&self, s: &Settings) -> Result<(), String>;
 }
 
 struct DiskStore;
@@ -80,6 +82,9 @@ impl Store for DiskStore {
     }
     fn save(&self, s: &Settings) -> Result<(), String> {
         settings::try_save(s).map_err(|e| e.to_string())
+    }
+    fn keep_copy(&self, s: &Settings) -> Result<(), String> {
+        settings::write_to(s, &settings::before_import_path()).map_err(|e| e.to_string())
     }
 }
 
@@ -182,6 +187,21 @@ pub fn route(req: &Request, ctx: &Context) -> Response {
                 Err(e) => text(500, &format!("could not save: {e}")),
             }
         }
+        ("POST", "/api/import") => {
+            if !authorised_api {
+                return text(403, "missing key");
+            }
+            let Ok(body) = std::str::from_utf8(&req.body) else { return text(400, "The file is not text.") };
+            let current = ctx.store.load();
+            let new = match settings::import(body, &current) {
+                Ok(s) => s,
+                Err(e) => return text(400, &e),
+            };
+            match ctx.store.keep_copy(&current).and_then(|()| ctx.store.save(&new)) {
+                Ok(()) => reply(200, "application/json", &b"{\"ok\":true}"[..]),
+                Err(e) => text(500, &format!("could not save: {e}")),
+            }
+        }
         ("GET", "/api/info") => {
             if !authorised_api {
                 return text(403, "missing key");
@@ -193,7 +213,7 @@ pub fn route(req: &Request, ctx: &Context) -> Response {
             );
             reply(200, "application/json", json)
         }
-        (_, "/") | (_, "/api/settings") | (_, "/api/info") => text(405, "method not allowed"),
+        (_, "/") | (_, "/api/settings") | (_, "/api/import") | (_, "/api/info") => text(405, "method not allowed"),
         _ => text(404, "not found"),
     }
 }
@@ -286,6 +306,9 @@ mod tests {
             *self.0.lock().unwrap() = s.clone();
             Ok(())
         }
+        fn keep_copy(&self, _: &Settings) -> Result<(), String> {
+            Ok(())
+        }
     }
 
     fn ctx(store: &Memory) -> Context<'_> {
@@ -296,6 +319,20 @@ mod tests {
         let mut h: Vec<(String, String)> = vec![("host".into(), "127.0.0.1:4242".into())];
         h.extend(headers.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         Request { method: method.into(), path: path.into(), query: query.into(), headers: h, body: body.as_bytes().to_vec() }
+    }
+
+    #[test]
+    fn importing_needs_the_key_and_real_settings() {
+        let store = Memory(Mutex::new(Settings::default()));
+        let body = r#"{ "enabled": false, "speed": "fast", "sections": { "left": { "slide": "zoom" } } }"#;
+        let key = [("x-margin-token", "secret")];
+        assert_eq!(route(&req("POST", "/api/import", "t=secret", &[], body), &ctx(&store)).status, 403);
+        assert_eq!(route(&req("POST", "/api/import", "", &key, "{}"), &ctx(&store)).status, 400);
+        assert_eq!(store.load(), Settings::default(), "nothing changed");
+        assert_eq!(route(&req("POST", "/api/import", "", &key, body), &ctx(&store)).status, 200);
+        let now = store.load();
+        assert!(now.enabled, "Margin stays on");
+        assert_eq!(now.speed, settings::Speed::Fast);
     }
 
     #[test]
