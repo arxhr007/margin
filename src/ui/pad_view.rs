@@ -253,15 +253,17 @@ fn summary(s: Section, st: &Settings, second: bool) -> String {
 /// What a gesture does, for its cell. There is room for the shortcut itself.
 fn gesture_summary(s: Section, st: &Settings) -> String {
     let v = st.section(s);
-    let first = v.corner_slot(0);
-    let keys = if s.is_click() {
-        (first.action == ClickAction::Keys).then_some(first.value)
-    } else {
-        (v.slide == SlideAction::Custom).then_some(v.forward.clone())
-    };
-    match keys.flatten() {
-        Some(keys) if !keys.trim().is_empty() => keys,
-        _ if s.is_click() => labels::click_short(first.action).to_string(),
+    if s.is_click() {
+        return labels::click_brief(&v.corner_slot(0));
+    }
+    match (v.slide, v.forward.as_deref()) {
+        (SlideAction::Custom, Some(keys)) if !keys.trim().is_empty() => keys.to_string(),
+        (SlideAction::Actions, _) => {
+            // in reading order: left / right, up / down
+            let order = if s.is_vertical() { [0, 1] } else { [1, 0] };
+            let used: Vec<String> = order.map(|i| labels::click_brief(&v.corner_slot(i))).into_iter().filter(|t| !t.is_empty()).collect();
+            used.join(" / ")
+        }
         _ => labels::slide_short(v.slide).to_string(),
     }
 }

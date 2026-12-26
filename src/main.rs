@@ -30,6 +30,8 @@ mod startup;
 mod tray;
 #[cfg(windows)]
 mod ui;
+#[cfg(windows)]
+mod window;
 
 // Linux: evdev input, uinput key output, browser-based settings page.
 #[cfg(target_os = "linux")]

@@ -14,14 +14,14 @@ use windows::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_FILEMUSTEXIST,
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow, SystemParametersInfoForDpi};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
-use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetKeyState, SetFocus, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, GetKeyState, IsWindowEnabled, SetFocus, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::pad_view::{self, WM_PAD_CLICKED};
 use crate::app;
 use crate::keys;
 use crate::labels;
-use crate::settings::{self, AppProfile, ClickAction, ClickSpec, Section, SectionSettings, Settings, SlideAction, Speed, CORNER_SLOTS, LONG_PRESS_SLOT};
+use crate::settings::{self, AppProfile, ClickAction, ClickSpec, Section, SectionSettings, Settings, SlideAction, Speed, CORNER_SLOTS, LONG_PRESS_SLOT, MAX_STEPS};
 use crate::startup;
 
 // control ids
@@ -49,10 +49,19 @@ const ID_SPLIT: u16 = 212;
 const ID_HALF: u16 = 213;
 const ID_REPEAT: u16 = 214;
 const ID_TOUCHPAD: u16 = 215;
+const ID_STEPS: u16 = 216;
+const ID_STEP_ADD: u16 = 217;
+const ID_STEP_REMOVE: u16 = 218;
+const ID_STEP_UP: u16 = 219;
+const ID_STEP_DOWN: u16 = 220;
+const ID_STEPS_BACK: u16 = 221;
 
 const TIP_ALL_APPS: &str =
     "Click a section of the touchpad, or a gesture below it, to change it. Orange dots show your fingers. Hold Ctrl + Shift while sliding for fine steps.";
-const ID_CORNER_BASE: u16 = 300; // + slot * 10: +0 combo, +1 value, +2 browse; slots 0-2 clicks, 3 hold
+const ID_CORNER_BASE: u16 = 300; // + slot * 10: +0 combo, +1 value, +2 browse or record, +3 edit a list
+/// Slots 0-2 are clicks and 3 is press and hold, as in the settings. This one is the chosen step of the
+/// list being edited.
+const STEP_SLOT: usize = CORNER_SLOTS;
 
 const WM_REBUILD: u32 = WM_APP + 20;
 
@@ -67,6 +76,14 @@ const SS_NOPREFIX: u32 = 0x80;
 const CB_ADDSTRING: u32 = 0x143;
 const CB_GETCURSEL: u32 = 0x147;
 const CB_SETCURSEL: u32 = 0x14E;
+const LBS_NOTIFY: u32 = 0x1;
+const LBS_NOINTEGRALHEIGHT: u32 = 0x100;
+const LB_ADDSTRING: u32 = 0x180;
+const LB_INSERTSTRING: u32 = 0x181;
+const LB_DELETESTRING: u32 = 0x182;
+const LB_SETCURSEL: u32 = 0x186;
+const LB_GETCURSEL: u32 = 0x188;
+const LBN_SELCHANGE: u32 = 1;
 const BM_GETCHECK: u32 = 0xF0;
 const BM_SETCHECK: u32 = 0xF1;
 const EM_SETCUEBANNER: u32 = 0x1501;
@@ -128,6 +145,9 @@ thread_local! {
     /// The shortcut box currently listening for a key combination (0 = none).
     static RECORDING: Cell<isize> = const { Cell::new(0) };
     static RECORD_BUTTON: Cell<isize> = const { Cell::new(0) };
+    /// The slot whose list of actions is being edited, and the step chosen in it.
+    static STEPS: Cell<Option<usize>> = const { Cell::new(None) };
+    static STEP: Cell<usize> = const { Cell::new(0) };
     /// The app whose settings are shown (`None` = all apps).
     static PROFILE: RefCell<Option<String>> = const { RefCell::new(None) };
 }
@@ -161,6 +181,34 @@ fn edit_section<R>(section: Section, f: impl FnOnce(&mut SectionSettings) -> R) 
 fn edit_half<R>(section: Section, f: impl FnOnce(&mut SectionSettings) -> R) -> Option<R> {
     let second = pad_view::selected_half();
     edit_section(section, |v| f(v.half_mut(second)))
+}
+
+/// An action as shown: of a corner, a tap, or one direction of an edge or swipe.
+fn view_spec(section: Section, slot: usize) -> ClickSpec {
+    let st = view_settings();
+    let v = st.section(section).half(pad_view::selected_half());
+    match (slot, STEPS.with(|s| s.get())) {
+        (STEP_SLOT, Some(list)) => v.corner_slot(list).steps.get(STEP.with(|s| s.get())).cloned().unwrap_or_default(),
+        _ => v.corner_slot(slot),
+    }
+}
+
+/// Edits the same.
+fn edit_spec(section: Section, slot: usize, f: impl FnOnce(&mut ClickSpec)) {
+    edit_half(section, |v| {
+        if slot != STEP_SLOT {
+            f(v.corner_slot_mut(slot));
+        } else if let Some(list) = STEPS.with(|s| s.get()) {
+            if let Some(step) = v.corner_slot_mut(list).steps.get_mut(STEP.with(|s| s.get())) {
+                f(step);
+            }
+        }
+    });
+}
+
+/// The entries of an action drop-down.
+fn slot_choices(slot: usize) -> Vec<ClickAction> {
+    if slot == STEP_SLOT { ClickAction::step_choices().collect() } else { ClickAction::choices().collect() }
 }
 
 /// "Top half" / "Bottom half" of a vertical edge, "Left half" / "Right half" of the others.
@@ -716,7 +764,11 @@ fn build_detail(section: Section) {
         c.register(check, false);
     }
     let first_editor_control = ui(|u| u.detail.len()).unwrap_or(0);
-    if section.is_gesture() {
+    let list = STEPS.with(|s| s.get()).filter(|&slot| view_spec(section, slot).action == ClickAction::Several);
+    STEPS.with(|s| s.set(list));
+    if let Some(slot) = list {
+        build_steps(&mut c, section, slot);
+    } else if section.is_gesture() {
         build_gesture(&mut c, section, &st);
     } else if section.is_corner() {
         build_corner(&mut c, section, &st);
@@ -775,7 +827,13 @@ fn build_slide_choice(c: &mut Cursor, section: Section, v: &SectionSettings) {
     let labels_list: Vec<&str> = SlideAction::ALL.iter().map(|&a| labels::slide_long(a)).collect();
     c.combo(ID_SLIDE, &labels_list, v.slide as usize, 12.0);
 
-    if v.slide == SlideAction::Custom {
+    if v.slide == SlideAction::Actions {
+        for slot in 0..2 {
+            c.para(&format!("{}:", slot_title(section, slot, false)), false, false, 2.0);
+            build_click_slot(c, &v.corner_slot(slot), slot);
+            c.gap(6.0);
+        }
+    } else if v.slide == SlideAction::Custom {
         build_custom_keys(c, section, v);
     } else if v.slide == SlideAction::Tabs {
         // "Switch tabs" is fixed to Alt+Tab; this is the way to other keys and the presets.
@@ -804,8 +862,8 @@ fn build_slide_choice(c: &mut Cursor, section: Section, v: &SectionSettings) {
     } else {
         "Slide right for forward / next, left for back / previous."
     };
-    if v.slide == SlideAction::Custom {
-        // the two boxes already say which way presses what
+    if matches!(v.slide, SlideAction::Custom | SlideAction::Actions) {
+        // the two boxes already say which way does what
     } else if section.is_gesture() {
         c.para(&direction.replace("Slide", "Swipe"), false, false, 6.0);
     } else {
@@ -822,7 +880,7 @@ fn build_gesture(c: &mut Cursor, section: Section, st: &Settings) {
     let v = st.section(section).clone();
     if section.is_click() {
         c.para("A quick tap with these fingers:", true, false, 4.0);
-        build_click_slot(c, &v, 0);
+        build_click_slot(c, &v.corner_slot(0), 0);
         c.gap(10.0);
         c.para("Touch the touchpad with all the fingers and lift them again, without pressing it down or moving them.", false, false, 6.0);
     } else {
@@ -885,16 +943,8 @@ fn build_corner(c: &mut Cursor, section: Section, st: &Settings) {
     c.para(if click { "Press this corner until the touchpad clicks:" } else { "Tap this corner:" }, true, false, 2.0);
     for i in 0..CORNER_SLOTS {
         c.gap(6.0);
-        let title = match (i, click) {
-            (0, true) => "1 click".to_string(),
-            (0, false) => "1 tap".to_string(),
-            (LONG_PRESS_SLOT, true) => "Press and hold".to_string(),
-            (LONG_PRESS_SLOT, false) => "Touch and hold".to_string(),
-            (n, true) => format!("{} clicks", n + 1),
-            (n, false) => format!("{} taps", n + 1),
-        };
-        c.para(&title, false, false, 2.0);
-        build_click_slot(c, &v, i);
+        c.para(&slot_title(section, i, click), false, false, 2.0);
+        build_click_slot(c, &v.corner_slot(i), i);
     }
     c.gap(10.0);
     let hint = if click {
@@ -905,22 +955,120 @@ fn build_corner(c: &mut Cursor, section: Section, st: &Settings) {
     c.hint(hint);
 }
 
-/// The list of actions for one corner slot or a tap, with a box for its value if it has one.
-fn build_click_slot(c: &mut Cursor, v: &SectionSettings, i: usize) {
-    let spec = v.corner_slot(i);
-    let names: Vec<&str> = ClickAction::ALL.iter().map(|&a| labels::click_long(a)).collect();
+/// What starts the action in a slot: "2 clicks", "Swipe left".
+fn slot_title(section: Section, slot: usize, click: bool) -> String {
+    if section.is_corner() {
+        return match (slot, click) {
+            (0, true) => "1 click".into(),
+            (0, false) => "1 tap".into(),
+            (LONG_PRESS_SLOT, true) => "Press and hold".into(),
+            (LONG_PRESS_SLOT, false) => "Touch and hold".into(),
+            (n, true) => format!("{} clicks", n + 1),
+            (n, false) => format!("{} taps", n + 1),
+        };
+    }
+    if section.is_click() {
+        return "Tap".into();
+    }
+    let verb = if section.is_gesture() { "Swipe" } else { "Slide" };
+    let way = match (section.is_vertical(), slot) {
+        (true, 0) => "up",
+        (true, _) => "down",
+        (false, 0) => "right",
+        (false, _) => "left",
+    };
+    format!("{verb} {way}")
+}
+
+/// Edits a list of actions: the list, buttons to change it, and the chosen action below.
+fn build_steps(c: &mut Cursor, section: Section, slot: usize) {
+    let steps = view_spec(section, slot).steps;
+    let chosen = STEP.with(|s| s.get()).min(steps.len().saturating_sub(1));
+    STEP.with(|s| s.set(chosen));
+
+    let back = make_child(c.parent, w!("BUTTON"), "\u{2039} Back", BS_PUSHBUTTON | WS_TABSTOP.0, 0, ID_STEPS_BACK, c.font);
+    move_to(back, c.x, c.y, px(80.0, c.scale), px(26.0, c.scale));
+    c.y += px(34.0, c.scale);
+    c.register(back, false);
+    let title = slot_title(section, slot, view_settings().needs_click(section));
+    c.para(&format!("{title}: do these one after another"), true, false, 4.0);
+
+    let style = LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL.0 | WS_TABSTOP.0;
+    let list = make_child(c.parent, w!("LISTBOX"), "", style, WS_EX_CLIENTEDGE.0, ID_STEPS, c.font);
+    unsafe {
+        for (i, step) in steps.iter().enumerate() {
+            SendMessageW(list, LB_ADDSTRING, WPARAM(0), LPARAM(wide(&step_text(i, step)).as_ptr() as isize));
+        }
+        SendMessageW(list, LB_SETCURSEL, WPARAM(chosen), LPARAM(0));
+    }
+    move_to(list, c.x, c.y, c.width, px(122.0, c.scale));
+    c.y += px(128.0, c.scale);
+    c.register(list, false);
+
+    let gap = px(6.0, c.scale);
+    let w = (c.width - 3 * gap) / 4;
+    let buttons = [
+        (ID_STEP_ADD, "Add", steps.len() < MAX_STEPS),
+        (ID_STEP_REMOVE, "Remove", !steps.is_empty()),
+        (ID_STEP_UP, "Move up", chosen > 0),
+        (ID_STEP_DOWN, "Move down", chosen + 1 < steps.len()),
+    ];
+    for (i, (id, text, on)) in buttons.into_iter().enumerate() {
+        let b = make_child(c.parent, w!("BUTTON"), text, BS_PUSHBUTTON | WS_TABSTOP.0, 0, id, c.font);
+        move_to(b, c.x + i as i32 * (w + gap), c.y, w, px(26.0, c.scale));
+        unsafe {
+            let _ = EnableWindow(b, on);
+        }
+        c.register(b, false);
+    }
+    c.y += px(38.0, c.scale);
+
+    if let Some(step) = steps.get(chosen) {
+        c.para(&format!("Action {}:", chosen + 1), false, false, 2.0);
+        build_click_slot(c, step, STEP_SLOT);
+        c.gap(8.0);
+    } else {
+        c.para("Nothing here yet. Click Add for the first action.", false, false, 6.0);
+    }
+    c.hint("Put a Wait after opening an app, so it is ready for the next action.");
+}
+
+fn step_text(i: usize, step: &ClickSpec) -> String {
+    format!("{}.  {}", i + 1, labels::step_line(step))
+}
+
+/// The drop-down for one action, with a box for its value if it has one.
+fn build_click_slot(c: &mut Cursor, spec: &ClickSpec, i: usize) {
+    let choices = slot_choices(i);
+    let names: Vec<&str> = choices.iter().map(|&a| labels::click_long(a)).collect();
     let base = ID_CORNER_BASE + (i as u16) * 10;
-    c.combo(base, &names, spec.action as usize, 4.0);
+    c.combo(base, &names, choices.iter().position(|&a| a == spec.action).unwrap_or(0), 4.0);
+    if spec.action == ClickAction::Several {
+        let text = match spec.steps.len() {
+            0 => "Choose the actions\u{2026}".to_string(),
+            1 => "Edit 1 action\u{2026}".to_string(),
+            n => format!("Edit {n} actions\u{2026}"),
+        };
+        let b = make_child(c.parent, w!("BUTTON"), &text, BS_PUSHBUTTON | WS_TABSTOP.0, 0, base + 3, c.font);
+        move_to(b, c.x, c.y, c.width, px(24.0, c.scale));
+        c.y += px(26.0, c.scale);
+        c.register(b, false);
+    }
     if labels::needs_value(spec.action) {
-        let browse = (spec.action == ClickAction::App).then_some((base + 2, "Browse\u{2026}"));
-        let (edit, _) = c.edit_row(base + 1, spec.value.as_deref().unwrap_or(""), browse, spec.action == ClickAction::Keys, 2.0);
+        let button = match spec.action {
+            ClickAction::App => Some((base + 2, "Browse\u{2026}")),
+            ClickAction::Keys => Some((base + 2, "Record")),
+            _ => None,
+        };
+        let (edit, _) = c.edit_row(base + 1, spec.value.as_deref().unwrap_or(""), button, spec.action == ClickAction::Keys, 2.0);
+        if spec.action == ClickAction::Keys {
+            ui(|u| u.record_pairs.push((base + 2, edit)));
+        }
         let hint = wide(labels::placeholder(spec.action));
         unsafe {
             SendMessageW(edit, EM_SETCUEBANNER, WPARAM(1), LPARAM(hint.as_ptr() as isize));
         }
-        if spec.action == ClickAction::Keys {
-            mark_validity(edit); // only shortcuts are checked; apps, websites and commands are free text
-        }
+        mark_box(edit, labels::is_valid(spec.action, spec.value.as_deref().unwrap_or("")));
     }
 }
 
@@ -1059,12 +1207,13 @@ fn is_checked(h: HWND) -> bool {
 
 /// Shortcut boxes turn red while their text isn't a shortcut Margin understands.
 fn mark_validity(edit: HWND) {
-    let text = read_text(edit);
-    let bad = !text.is_empty() && keys::parse_shortcut(&text).is_none();
+    mark_box(edit, labels::is_valid(ClickAction::Keys, &read_text(edit)));
+}
+
+fn mark_box(edit: HWND, valid: bool) {
     let key = edit.0 as isize;
     ui(|u| {
-        // only shortcut fields are validated: forward/back boxes and corner "Keys" boxes
-        if bad {
+        if !valid {
             u.bad_boxes.insert(key);
         } else {
             u.bad_boxes.remove(&key);
@@ -1151,6 +1300,7 @@ fn on_command(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
             let index = combo_index(control);
             let apps: Vec<String> = app::read_settings(|s| s.apps.iter().map(|p| settings::app_name(&p.app)).collect()).unwrap_or_default();
             PROFILE.with(|p| *p.borrow_mut() = index.checked_sub(1).and_then(|i| apps.get(i).cloned()));
+            STEPS.with(|s| s.set(None));
             fill_profiles();
             refresh_pad();
             post_rebuild(hwnd);
@@ -1189,6 +1339,7 @@ fn on_command(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
         ID_OVERRIDE if code == 0 => {
             if let Some(name) = selected_profile() {
                 let own = is_checked(control);
+                STEPS.with(|s| s.set(None));
                 app::edit_settings(|s| s.set_override(&name, section, own));
                 changed();
                 post_rebuild(hwnd);
@@ -1259,13 +1410,54 @@ fn on_command(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
             changed();
         }
         ID_TOUCHPAD if code == 0 => {
-            let page = ClickSpec { action: ClickAction::Url, value: Some("ms-settings:devices-touchpad".into()) };
+            let page = ClickSpec::with(ClickAction::Url, "ms-settings:devices-touchpad");
             crate::actions::run(&page);
         }
-        _ if (ID_CORNER_BASE..ID_CORNER_BASE + 10 * CORNER_SLOTS as u16).contains(&id) => {
+        ID_STEPS if code == LBN_SELCHANGE => {
+            let i = unsafe { SendMessageW(control, LB_GETCURSEL, WPARAM(0), LPARAM(0)) }.0;
+            STEP.with(|s| s.set(i.max(0) as usize));
+            post_rebuild(hwnd);
+        }
+        ID_STEPS_BACK if code == 0 => {
+            STEPS.with(|s| s.set(None));
+            post_rebuild(hwnd);
+        }
+        ID_STEP_ADD | ID_STEP_REMOVE | ID_STEP_UP | ID_STEP_DOWN if code == 0 => {
+            let Some(list) = STEPS.with(|s| s.get()) else { return };
+            let mut at = STEP.with(|s| s.get());
+            edit_spec(section, list, |spec| at = change_steps(&mut spec.steps, id, at));
+            STEP.with(|s| s.set(at));
+            changed();
+            post_rebuild(hwnd);
+        }
+        _ if (ID_CORNER_BASE..ID_CORNER_BASE + 10 * (STEP_SLOT as u16 + 1)).contains(&id) => {
             on_corner_command(hwnd, id, code, control, section)
         }
         _ => {}
+    }
+}
+
+/// Carries out one of the buttons under a list of actions. Returns which one is chosen afterwards.
+fn change_steps(steps: &mut Vec<ClickSpec>, button: u16, at: usize) -> usize {
+    match button {
+        ID_STEP_ADD if steps.len() < MAX_STEPS => {
+            let new = (at + 1).min(steps.len());
+            steps.insert(new, ClickSpec::of(ClickAction::Keys));
+            new
+        }
+        ID_STEP_REMOVE if at < steps.len() => {
+            steps.remove(at);
+            at.min(steps.len().saturating_sub(1))
+        }
+        ID_STEP_UP if at > 0 && at < steps.len() => {
+            steps.swap(at, at - 1);
+            at - 1
+        }
+        ID_STEP_DOWN if at + 1 < steps.len() => {
+            steps.swap(at, at + 1);
+            at + 1
+        }
+        _ => at,
     }
 }
 
@@ -1274,27 +1466,36 @@ fn on_corner_command(hwnd: HWND, id: u16, code: u32, control: HWND, section: Sec
     let part = (id - ID_CORNER_BASE) % 10;
     match part {
         0 if code == CBN_SELCHANGE => {
-            let action = ClickAction::ALL[combo_index(control).min(ClickAction::ALL.len() - 1)];
-            edit_section(section, |v| {
-                let spec = v.corner_slot_mut(slot);
-                spec.action = action;
-                if !labels::needs_value(action) {
-                    spec.value = None;
+            let choices = slot_choices(slot);
+            let action = choices[combo_index(control).min(choices.len() - 1)];
+            edit_spec(section, slot, |spec| {
+                spec.choose(action);
+                if action == ClickAction::Wait && spec.value.is_none() {
+                    spec.value = Some("500".into());
                 }
             });
+            if action == ClickAction::Several {
+                open_steps(slot);
+            }
             changed();
             post_rebuild(hwnd);
         }
         1 if code == EN_CHANGE => {
             let text = read_text(control);
             let value = (!text.is_empty()).then_some(text);
-            edit_section(section, |v| v.corner_slot_mut(slot).value = value);
-            let is_keys = view_settings().section(section).corner_slot(slot).action == ClickAction::Keys;
-            if is_keys {
-                mark_validity(control);
+            edit_spec(section, slot, |spec| spec.value = value);
+            let spec = view_spec(section, slot);
+            mark_box(control, labels::is_valid(spec.action, spec.value.as_deref().unwrap_or("")));
+            if slot == STEP_SLOT {
+                refresh_step_line(hwnd, &spec);
             }
             changed();
         }
+        3 if code == 0 => {
+            open_steps(slot);
+            post_rebuild(hwnd);
+        }
+        2 if code == 0 && view_spec(section, slot).action == ClickAction::Keys => begin_recording(id),
         2 if code == 0 => {
             if let Some(path) = browse_for_app(hwnd) {
                 // the value edit sits right before the Browse button in id order
@@ -1308,6 +1509,23 @@ fn on_corner_command(hwnd: HWND, id: u16, code: u32, control: HWND, section: Sec
             }
         }
         _ => {}
+    }
+}
+
+fn open_steps(slot: usize) {
+    STEPS.with(|s| s.set(Some(slot)));
+    STEP.with(|s| s.set(0));
+}
+
+/// Shows the chosen action's new value in the list above it while it is typed.
+fn refresh_step_line(hwnd: HWND, spec: &ClickSpec) {
+    let Ok(list) = (unsafe { GetDlgItem(hwnd, ID_STEPS as i32) }) else { return };
+    let i = STEP.with(|s| s.get());
+    let text = wide(&step_text(i, spec));
+    unsafe {
+        SendMessageW(list, LB_DELETESTRING, WPARAM(i), LPARAM(0));
+        SendMessageW(list, LB_INSERTSTRING, WPARAM(i), LPARAM(text.as_ptr() as isize));
+        SendMessageW(list, LB_SETCURSEL, WPARAM(i), LPARAM(0));
     }
 }
 
@@ -1461,11 +1679,21 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
         }
         WM_PAD_CLICKED => {
+            STEPS.with(|s| s.set(None));
             build_detail(pad_view::selected());
             return LRESULT(0);
         }
         WM_REBUILD => {
+            // the same controls again, more or less: the keyboard stays where it was
+            let focused = GetFocus();
+            let id = if ui(|u| u.detail.contains(&focused)).unwrap_or(false) { GetDlgCtrlID(focused) } else { 0 };
             build_detail(pad_view::selected());
+            if id != 0 {
+                let usable = |id: i32| GetDlgItem(hwnd, id).ok().filter(|&h| IsWindowEnabled(h).as_bool());
+                if let Some(h) = usable(id).or_else(|| usable(ID_STEPS as i32)) {
+                    let _ = SetFocus(h);
+                }
+            }
             return LRESULT(0);
         }
         WM_COMMAND => {
