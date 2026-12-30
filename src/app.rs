@@ -14,7 +14,7 @@ use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVE
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::engine::{Effect, Engine, Env, HOLD_MS, MOMENTUM_TICK_MS, MULTI_CLICK_MS};
-use crate::settings::{self, Settings};
+use crate::settings::{self, HoldKey, Settings};
 use crate::touchpad::raw::RawTouchpad;
 use crate::touchpad::tracker::TouchTracker;
 use crate::{actions, brightness, hook, hud, keys, tray, ui};
@@ -52,7 +52,7 @@ impl Env for RealEnv {
         crate::now_ms()
     }
     fn fine_held(&self) -> bool {
-        keys::fine_modifiers_held()
+        keys::fine_modifiers_held(hook::held_key())
     }
 }
 
@@ -69,6 +69,8 @@ pub struct State {
     pub engine: Engine,
     touchpad: RawTouchpad,
     pending: Vec<Effect>,
+    /// Before `pending` runs, the key held for gestures has to go up for apps.
+    let_go: bool,
     flush_posted: bool,
     /// Bumped on every touch frame so the settings window knows when to repaint its finger dots.
     pub frames: u64,
@@ -85,6 +87,7 @@ impl State {
             engine: Engine::new(),
             touchpad: RawTouchpad::new(),
             pending: Vec::new(),
+            let_go: false,
             flush_posted: false,
             frames: 0,
         }
@@ -94,7 +97,8 @@ impl State {
     fn engine_done(&mut self) {
         FREEZE.with(|f| f.set(self.engine.freeze_pointer()));
         let fx = self.engine.take_effects();
-        if fx.is_empty() {
+        self.let_go |= hook::in_the_way() && (self.engine.is_engaged() || fx.iter().any(Effect::is_output));
+        if fx.is_empty() && !self.let_go {
             return;
         }
         self.pending.extend(fx);
@@ -107,8 +111,15 @@ impl State {
         }
     }
 
+    /// Gestures that need a key held: tell the engine whether it is.
+    fn sync_lock(&mut self) {
+        let locked = self.active.hold_key.is_some() && hook::held_key() == 0;
+        self.engine.set_locked(locked, &self.active);
+    }
+
     fn process_raw(&mut self, lparam: LPARAM) {
         self.refresh_active();
+        self.sync_lock();
         let State { touchpad, tracker, engine, active, frames, .. } = self;
         touchpad.process(lparam, tracker, |t| {
             engine.on_frame(t, active, &RealEnv);
@@ -141,6 +152,9 @@ impl State {
             self.active.enabled = false; // the touchpad is all yours in a full-screen game or video
         }
         self.active_stale = false;
+        // while Margin is off, or steps aside for a full-screen game, the key works normally
+        let key = self.active.hold_key.filter(|_| self.active.enabled);
+        hook::set_watched_key(key);
     }
 
     /// The settings were edited or reloaded: drop any gesture and use them right away.
@@ -192,6 +206,7 @@ pub fn freeze_pointer() -> bool {
 pub fn mouse_down() -> bool {
     with(|s| {
         s.refresh_active();
+        s.sync_lock();
         let swallow = s.engine.mouse_down(&s.tracker, &s.active, &RealEnv);
         s.engine_done();
         swallow
@@ -202,6 +217,15 @@ pub fn mouse_down() -> bool {
 pub fn mouse_up() {
     with(|s| {
         s.engine.mouse_up(&s.active);
+        s.engine_done();
+        s.refresh_active();
+    });
+}
+
+/// Called by the keyboard hook: the key that turns gestures on went down or up.
+pub fn hold_key_changed() {
+    with(|s| {
+        s.sync_lock();
         s.engine_done();
         s.refresh_active();
     });
@@ -231,15 +255,27 @@ pub fn read_settings<R>(f: impl FnOnce(&Settings) -> R) -> Option<R> {
 
 /// The settings were edited: reset any running gesture, update the tray tip, save shortly.
 pub fn settings_changed() {
-    let enabled = with(|s| {
-        s.settings_replaced();
-        s.settings.enabled
-    })
-    .unwrap_or(true);
-    tray::set_tip(main_hwnd(), if enabled { "Margin" } else { "Margin (off)" });
+    with(|s| s.settings_replaced());
+    settings_applied();
     check_fullscreen(); // the setting may have just been turned on or off
     UNSAVED.with(|u| u.set(true));
     unsafe { SetTimer(main_hwnd(), TIMER_SAVE, SAVE_DELAY_MS, None) };
+}
+
+/// What follows from new settings outside the engine: the tray tip and the keyboard hook.
+fn settings_applied() {
+    let Some((enabled, key)) = read_settings(|s| (s.enabled, s.hold_key)) else { return };
+    let tip = match key {
+        _ if !enabled => "Margin (off)".to_string(),
+        Some(key) => format!("Margin (hold {})", key.name()),
+        None => "Margin".to_string(),
+    };
+    tray::set_tip(main_hwnd(), &tip);
+    let watch = enabled && key.is_some();
+    hook::watch_keyboard(watch);
+    if watch && key == Some(HoldKey::CapsLock) && keys::caps_lock_on() {
+        keys::tap(keys::CAPS_LOCK, 1); // the key can't turn it off any more
+    }
 }
 
 /// Writes the settings if they were edited since the last save. Nothing else writes settings.json, so a
@@ -262,12 +298,11 @@ fn check_settings_file() {
     SEEN.with(|m| m.set(modified));
     match settings::read() {
         Ok(Some(new)) => {
-            let enabled = new.enabled;
             with(|s| {
                 s.settings = new;
                 s.settings_replaced();
             });
-            tray::set_tip(main_hwnd(), if enabled { "Margin" } else { "Margin (off)" });
+            settings_applied();
             ui::settings_window::reload();
             crate::log::info("settings.json changed, settings reloaded");
         }
@@ -282,11 +317,14 @@ pub fn touchpad_name() -> Option<String> {
 
 /// Runs the effects the engine queued. Executed from the message loop, never inside the hook.
 fn flush() {
-    let list = with(|s| {
+    let (let_go, list) = with(|s| {
         s.flush_posted = false;
-        std::mem::take(&mut s.pending)
+        (std::mem::take(&mut s.let_go), std::mem::take(&mut s.pending))
     })
     .unwrap_or_default();
+    if let_go {
+        hook::let_go();
+    }
     for effect in list {
         run_effect(effect);
     }
@@ -404,6 +442,11 @@ pub fn run(first_run: bool) -> i32 {
     watch_front_app();
     let _ = unsafe { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) };
     tray::add(hwnd);
+    with(|s| {
+        s.active_stale = true;
+        s.refresh_active();
+    });
+    settings_applied();
     unsafe { SetTimer(hwnd, TIMER_WATCH, WATCH_MS, None) };
 
     crate::log::info(format!("Margin {} started", env!("CARGO_PKG_VERSION")));
@@ -439,6 +482,7 @@ fn shutdown(hwnd: HWND) {
     save_if_edited();
     flush();
     hook::uninstall();
+    hook::watch_keyboard(false);
     let front_hook = FOREGROUND_HOOK.with(|h| h.replace(0));
     if front_hook != 0 {
         let _ = unsafe { UnhookWinEvent(HWINEVENTHOOK(front_hook as *mut _)) };
@@ -460,6 +504,8 @@ fn rearm(why: &str) {
     });
     RawTouchpad::register(main_hwnd());
     hook::install();
+    hook::watch_keyboard(false); // also forgets a key that was let go of behind the lock screen
+    settings_applied();
 }
 
 pub fn quit() {
@@ -502,6 +548,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             TIMER_MOMENTUM => {
                 with(|s| {
+                    s.sync_lock(); // pressing the key that turns gestures on stops it
                     s.engine.momentum_tick(&RealEnv);
                     s.engine_done();
                 });

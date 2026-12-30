@@ -13,6 +13,12 @@ pub const CTRL: u16 = 0xA2;
 pub const SHIFT: u16 = 0xA0;
 pub const WIN: u16 = 0x5B;
 pub const ALT: u16 = 0xA4;
+#[cfg(windows)]
+pub const CAPS_LOCK: u16 = 0x14;
+
+/// Marks the key presses Margin sends, so its own keyboard hook can tell them from the user's.
+#[cfg(windows)]
+pub const OWN_INPUT: usize = 0x4D52_474E;
 
 /// Keys that carry the E0 prefix on a real keyboard.
 const EXTENDED: &[u16] = &[
@@ -187,7 +193,7 @@ mod send {
         INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
-                ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 },
+                ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: super::OWN_INPUT },
             },
         }
     }
@@ -222,6 +228,21 @@ mod send {
     /// Presses or releases a single key and leaves it that way (Alt held through an Alt+Tab slide).
     pub fn hold(vk: u16, up: bool) {
         send(&[key(vk, up)]);
+    }
+
+    /// Makes apps see a key the user is holding go up. `altgr`: it is AltGr, which holds left Ctrl as well.
+    pub fn let_go(vk: u16, altgr: bool) {
+        let mut inputs = Vec::new();
+        if matches!(vk, super::ALT | 0xA5 | super::WIN | 0x5C) {
+            // Alt or Win going up with no other key in between opens a menu; this key code means nothing to apps
+            const UNASSIGNED: u16 = 0xE8;
+            inputs.extend([key(UNASSIGNED, false), key(UNASSIGNED, true)]);
+        }
+        inputs.push(key(vk, true));
+        if altgr {
+            inputs.push(key(super::CTRL, true));
+        }
+        send(&inputs);
     }
 
     /// Ctrl + mouse wheel, which zooms in browsers, Office, Explorer and most viewers.
@@ -301,12 +322,18 @@ mod send {
         }
     }
 
-    /// Ctrl and Shift both held -> fine steps.
-    pub fn fine_modifiers_held() -> bool {
-        unsafe {
-            (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0
-                && (GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0
-        }
+    /// Whether a key is down, as far as apps can tell.
+    pub fn is_down(vk: u16) -> bool {
+        unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 }
+    }
+
+    /// Ctrl and Shift both held -> fine steps. `held`: a key the user holds that apps may see as up.
+    pub fn fine_modifiers_held(held: u16) -> bool {
+        (is_down(VK_CONTROL.0) || matches!(held, 0xA2 | 0xA3)) && (is_down(VK_SHIFT.0) || matches!(held, 0xA0 | 0xA1))
+    }
+
+    pub fn caps_lock_on() -> bool {
+        unsafe { GetKeyState(VK_CAPITAL.0 as i32) & 1 != 0 }
     }
 
     pub fn win_held() -> bool {
@@ -318,4 +345,4 @@ mod send {
 }
 
 #[cfg(windows)]
-pub use send::{combo, ctrl_wheel, fine_modifiers_held, hold, tap, wheel};
+pub use send::{caps_lock_on, combo, ctrl_wheel, fine_modifiers_held, hold, is_down, let_go, tap, wheel};
