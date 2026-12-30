@@ -12,7 +12,7 @@
 <p align="center">
   <img alt="Platforms: Windows 10 and 11, Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078d4">
   <img alt="Built with Rust" src="https://img.shields.io/badge/built%20with-Rust-dea584">
-  <img alt="Size: about 0.6 MB" src="https://img.shields.io/badge/binary-~0.6%20MB-2ea44f">
+  <img alt="Size: about 0.7 MB" src="https://img.shields.io/badge/binary-~0.7%20MB-2ea44f">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue">
 </p>
 
@@ -26,9 +26,9 @@ Most laptop touchpads only use their middle for gestures. Margin uses the unused
 - **Press or tap a corner** once, twice or three times, or hold it, to run a different action each time: mute, screenshot, lock the PC, open an app or website, press any shortcut, or run a command.
 - **Swipe or tap with three, four or five fingers** anywhere on the touchpad: switch browser tabs, change the volume, close a tab, or anything else an edge or corner can do.
 - **Record your own shortcuts** for each slide direction, so an edge can drive any app.
-- **Change things per app** (Windows): the bottom edge can seek in your video player and switch tabs in your browser. Margin can also **turn itself off while a full-screen game or video is in front**.
+- **Change things per app** (Windows): the bottom edge can seek in your video player and switch tabs in your browser. Margin can also **turn itself off while a full-screen game or video is in front**, or work **only while you hold a key**.
 
-Everything in the middle of the touchpad stays a normal touchpad. Margin is one small native program (about 0.6 MB) that needs nothing installed, uses no network and sends no telemetry.
+Everything in the middle of the touchpad stays a normal touchpad. Margin is one small native program (about 0.7 MB) that needs nothing installed, uses no network and sends no telemetry.
 
 ## Install
 
@@ -194,6 +194,25 @@ Five fingers need a touchpad that can tell five apart. On Windows you can check:
 
 On Windows, tick **Turn off while a full-screen app or game is in front** at the top of the settings window, and Margin steps aside whenever the window in front fills the whole screen: a game, a video in full screen, a slideshow. It comes back on by itself when you leave full screen. An ordinary maximized window doesn't count. Off by default, because many people like to change the volume or seek during a full-screen video. On Linux this setting isn't used yet.
 
+### Only while holding a key
+
+If you set gestures off by accident, let them work only while you hold a key (Windows). Choose the key at **Works while holding** at the top right of the settings window.
+
+- **Key up:** a completely normal touchpad. Edges, corners and finger gestures do nothing, and clicks in the corners reach your apps.
+- **Key held:** everything you set up in Margin works.
+- **Key released:** a slide or swipe stops at once. A tap or press you began while holding the key still counts.
+
+| Key | What else it does |
+| --- | --- |
+| *Ctrl*, *Alt*, *Shift* or *Windows*, left or right | Works as usual, also in shortcuts like `Ctrl+C`. When a gesture starts, Margin lets go of the key for your apps, so it can't mix with the shortcuts Margin presses. Let go of it and press it again to use it in a shortcut. |
+| *Caps Lock*, *Menu*, *Insert*, *Scroll Lock*, *F13* to *F24* | Nothing while Margin is on. When Margin is off, or steps aside for a full-screen app, it works as usual. |
+
+- Windows has shortcuts of its own on *Shift*: pressing it five times asks about Sticky Keys, and holding the right one for eight seconds about Filter Keys. If they get in your way, turn them off in *Settings > Accessibility > Keyboard*.
+- The *Fn* key can't be used: most laptops handle it themselves and don't tell Windows about it.
+- While an app that runs **as administrator** is in front, Windows doesn't tell Margin about the key, so gestures don't work there.
+
+To notice the key, Margin has to install a keyboard hook, which Windows calls for every key you press. Margin only checks whether it is the key you chose, and doesn't keep, log or send any others. Without this setting the hook isn't installed. The code is in [`src/hook.rs`](src/hook.rs).
+
 ## Custom keys
 
 Choose **Custom keys…** for an edge to make it send your own shortcuts. (The ready-made **Switch tabs (Alt+Tab)** entry is fixed; its **Change the keys…** button turns it into Custom keys, starting from Alt+Tab.)
@@ -264,6 +283,7 @@ sudo modprobe uinput && sudo udevadm control --reload-rules && sudo udevadm trig
 | Corner presses | hidden from other apps | the press also clicks, wherever the pointer is |
 | Brightness and volume | exact steps, Margin's own on-screen display | media keys: your desktop sets the step and shows its own display |
 | Fine steps (Ctrl+Shift) | yes | not yet |
+| Only while holding a key | yes | not yet |
 | Switch virtual desktops | Ctrl+Win+Left/Right | Ctrl+Super+Left/Right; some desktops use other keys, so use Custom keys there |
 | Settings | native window and tray icon | page in your browser, no tray icon |
 | Per-app settings | yes | not yet: the settings for all apps are used |
@@ -323,6 +343,7 @@ Settings are saved automatically to `%APPDATA%\Margin\settings.json` on Windows 
 | `momentum` | in a Scroll edge: `false` stops scrolling as soon as the finger lifts. Left out: a quick flick keeps scrolling |
 | `secondHalf` | in an edge: splits it in two. The edge's own settings then cover its top half (left and right edges) or left half (top and bottom edges); `secondHalf` holds the other half's `slide`, `forward`, `back`, `holdModifiers`, `reverse` and `momentum`. Left out: one action for the whole edge |
 | `offInFullscreen` | `true`: Margin turns itself off while a full-screen app or game is in front (Windows). Left out: `false` |
+| `holdKey` | gestures work only while this key is held (Windows): `leftCtrl`, `rightCtrl`, `leftAlt`, `rightAlt`, `leftShift`, `rightShift`, `leftWin`, `rightWin`, `capsLock`, `menu`, `insert`, `scrollLock`, or `f13` to `f24`. Left out: no key needed |
 | `apps` | per-app settings (Windows): a list of `{ "app": "vlc", "sections": { ... } }`. `app` is the program's name without `.exe`; its `sections` replace those sections while that app is in front |
 
 ## Troubleshooting
@@ -332,6 +353,7 @@ Settings are saved automatically to `%APPDATA%\Margin\settings.json` on Windows 
 
 - Windows: check that you have a precision touchpad (*Settings → Bluetooth & devices → Touchpad* says "Your PC has a precision touchpad"). Touchpads with an older, non-precision driver don't report finger positions to Windows, so Margin can't read them.
 - Make sure Margin is on (Windows: the tray menu shows **On** ticked) and the edge or corner is assigned (assigned zones are tinted on the map).
+- Windows: if **Works while holding** names a key, gestures only work while you hold it.
 - Windows: tray menu → **Open log**, or run `margin.exe --diag` from a terminal. Linux: `margin --diag`, or `journalctl --user -u margin`. They show whether Margin sees your finger and what it decides.
 </details>
 
@@ -385,7 +407,7 @@ Some vendor touchpad tools (Synaptics, ELAN, Lenovo, ASUS and similar) have thei
 
 ## How it works
 
-- **Windows:** Raw Input for the HID digitizer usage page `0x0D` / touchpad `0x05`, parsed with `HidP_*`, so it keeps working while other windows have focus. A `WH_MOUSE_LL` hook hides edge clicks and freezes the pointer. `SendInput` sends keys. Brightness goes through WMI on a background thread. The settings window, tray icon and on-screen display are plain Win32 with per-monitor DPI awareness.
+- **Windows:** Raw Input for the HID digitizer usage page `0x0D` / touchpad `0x05`, parsed with `HidP_*`, so it keeps working while other windows have focus. A `WH_MOUSE_LL` hook hides edge clicks and freezes the pointer. A `WH_KEYBOARD_LL` hook watches for one key, only if you set gestures to [work while holding it](#only-while-holding-a-key). `SendInput` sends keys. Brightness goes through WMI on a background thread. The settings window, tray icon and on-screen display are plain Win32 with per-monitor DPI awareness.
 - **Linux:** the touchpad is read from `/dev/input/event*` (evdev multitouch protocol B). Keys, media keys and the mouse wheel are sent through virtual `uinput` devices. A tiny local web server serves the settings page.
 - **Shared:** the settings, the touchpad geometry and the whole gesture engine are the same code on both systems.
 

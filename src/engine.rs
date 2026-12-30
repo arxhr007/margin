@@ -101,6 +101,15 @@ pub enum Effect {
     StopStepTimer,
 }
 
+impl Effect {
+    /// Does something in apps, where a key held by the user could get in the way.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn is_output(&self) -> bool {
+        use Effect::*;
+        matches!(self, Tap { .. } | Combo { .. } | CtrlWheel(_) | Wheel { .. } | Hold { .. } | BrightnessNudge(_) | RunClick(_))
+    }
+}
+
 /// What moves a slide.
 enum By {
     /// One finger on an edge.
@@ -188,6 +197,8 @@ pub struct Engine {
     swallow_until: u64,
     /// What is left of a list of actions while it waits.
     steps: VecDeque<ClickSpec>,
+    /// Gestures need a key held and it isn't: nothing new starts.
+    locked: bool,
     effects: Vec<Effect>,
 }
 
@@ -210,9 +221,36 @@ impl Engine {
         self.run.is_some()
     }
 
+    /// A gesture is under way for certain: a slide, or a press that apps don't get.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn is_engaged(&self) -> bool {
+        self.is_sliding() || self.holding_click || self.click_corner.is_some()
+    }
+
     /// No slide running and no click held or waiting for more clicks: the settings can change.
     pub fn is_idle(&self) -> bool {
         !self.is_sliding() && !self.holding_click && self.click_corner.is_none() && self.touch.is_none() && self.fingers.is_none()
+    }
+
+    /// For gestures that only work while a key is held: `true` when it is up. Letting go of the key ends a
+    /// slide or swipe at once, but a tap or press that began with the key still counts, and so does what it
+    /// set off (a list of actions, a scroll that is gliding to a stop).
+    #[cfg_attr(not(windows), allow(dead_code))] // Margin doesn't read the keyboard on Linux
+    pub fn set_locked(&mut self, locked: bool, st: &Settings) {
+        if self.locked == locked {
+            return;
+        }
+        self.locked = locked;
+        if !locked {
+            self.fingers = None; // fingers already down count from where they are now
+            self.stop_momentum(); // the key may be meant for a shortcut, like the C of Ctrl+C
+            return;
+        }
+        self.stop();
+        self.candidate = None;
+        if self.pressed_corner.is_none() && self.touch.is_none() && self.click_corner.is_some() {
+            self.finish_clicks(st); // no more clicks can follow
+        }
     }
 
     // ---------------- touch frames ----------------
@@ -266,7 +304,7 @@ impl Engine {
             }
             return;
         }
-        if fingers.len() >= 3 && self.fingers.as_ref().is_none_or(|f| fingers.len() > f.starts.len()) {
+        if !self.locked && fingers.len() >= 3 && self.fingers.as_ref().is_none_or(|f| fingers.len() > f.starts.len()) {
             let before = self.fingers.take();
             self.fingers = Some(Fingers {
                 began: self.first_touch.unwrap_or(now),
@@ -280,7 +318,7 @@ impl Engine {
         }
         let Some(f) = &mut self.fingers else { return };
         f.moved |= fingers.iter().any(|now| f.starts.iter().any(|&(id, at)| id == now.id && !near(at, now.current)));
-        if f.done || fingers.len() != f.starts.len() || now.saturating_sub(f.complete) < SWIPE_SETTLE_MS {
+        if self.locked || f.done || fingers.len() != f.starts.len() || now.saturating_sub(f.complete) < SWIPE_SETTLE_MS {
             return;
         }
         let Some(by) = travelled(&f.starts, fingers) else { return };
@@ -332,7 +370,7 @@ impl Engine {
             return;
         }
 
-        if fingers.len() != 1 || self.multi_finger_seen || self.holding_click {
+        if self.locked || fingers.len() != 1 || self.multi_finger_seen || self.holding_click {
             return;
         }
         let f = fingers[0];
@@ -340,6 +378,9 @@ impl Engine {
             return;
         }
         self.touch_judged = Some(f.id);
+        if !near(f.start, f.current) {
+            return; // it was moving the pointer before the key was pressed
+        }
         let Some(corner) = geometry::hit(f.start, st) else { return };
         if !corner.is_corner() || st.needs_click(corner) || !geometry::is_assigned(corner, st) {
             return;
@@ -357,7 +398,7 @@ impl Engine {
 
     /// Slide-in mode: look for a finger that entered from outside and then moves along the edge.
     fn watch(&mut self, fingers: &[TouchPoint], st: &Settings, env: &dyn Env) {
-        if fingers.len() != 1 || self.multi_finger_seen {
+        if self.locked || fingers.len() != 1 || self.multi_finger_seen {
             return;
         }
         let f = fingers[0];
@@ -687,6 +728,10 @@ impl Engine {
         if self.run.is_some() {
             self.holding_click = true;
             return true;
+        }
+
+        if self.locked {
+            return false;
         }
 
         // Tap-to-click has no button bit and comes after the finger lifts, so it never qualifies.
@@ -1761,6 +1806,133 @@ mod tests {
         r.engine.reset();
         assert_eq!(r.fx(), vec![Effect::Hold { vk: keys::ALT, up: true }]);
         assert!(!r.engine.freeze_pointer());
+    }
+
+    // --- only while a key is held ------------------------------------------------------------
+
+    impl Rig {
+        fn key(&mut self, held: bool) {
+            self.engine.set_locked(!held, &self.st);
+        }
+    }
+
+    #[test]
+    fn without_its_key_the_touchpad_is_a_normal_touchpad() {
+        let mut r = Rig::new();
+        r.st.section_mut(Section::ThreeTap).clicks = vec![ClickSpec { action: ClickAction::Mute, ..Default::default() }];
+        r.key(false);
+        slide_right_edge(&mut r, 0.70);
+        assert!(!r.engine.freeze_pointer());
+        r.lift();
+        r.hand_tap(3);
+        r.tracker.commit(&[(1, 0.02, 0.02)], true);
+        assert!(!r.engine.mouse_down(&r.tracker, &r.st, &r.env), "a corner click reaches the app");
+        assert_eq!(r.fx(), vec![]);
+
+        r.lift();
+        r.key(true);
+        slide_right_edge(&mut r, 0.70);
+        assert!(r.engine.freeze_pointer());
+        r.lift();
+        r.fx();
+        r.hand_tap(3);
+        assert!(matches!(&r.fx()[..], [Effect::RunClick(s)] if s.action == ClickAction::Mute));
+    }
+
+    #[test]
+    fn letting_go_of_the_key_ends_a_slide_and_releases_held_keys() {
+        let mut r = Rig::new();
+        r.st.section_mut(Section::Right).slide = SlideAction::Tabs;
+        slide_right_edge(&mut r, 0.70);
+        r.fx();
+        r.key(false);
+        assert_eq!(r.fx(), vec![Effect::Hold { vk: keys::ALT, up: true }]);
+        assert!(!r.engine.freeze_pointer());
+        assert!(r.engine.is_idle());
+        r.frame(&[(1, 0.99, 0.30)]);
+        r.frame(&[(1, 0.99, 0.20)]);
+        assert_eq!(r.fx(), vec![], "the same finger moves the pointer now");
+    }
+
+    #[test]
+    fn letting_go_of_the_key_ends_a_swipe() {
+        let mut r = Rig::new();
+        r.st.section_mut(Section::ThreeUpDown).slide = SlideAction::Volume;
+        (1..=3).for_each(|k| r.hand(k, 0.0, 0.0));
+        (0..=10).for_each(|i| r.hand(3, 0.0, -0.02 * i as f32));
+        assert!(!r.fx().is_empty());
+        r.key(false);
+        r.fx();
+        (10..=20).for_each(|i| r.hand(3, 0.0, -0.02 * i as f32));
+        r.lift();
+        assert_eq!(r.fx(), vec![]);
+        assert!(r.engine.is_idle());
+    }
+
+    #[test]
+    fn a_press_that_began_with_the_key_still_counts() {
+        let mut r = Rig::new();
+        r.st.section_mut(Section::TopLeft).clicks = vec![ClickSpec { action: ClickAction::Mute, ..Default::default() }];
+        r.tracker.commit(&[(1, 0.02, 0.98)], true);
+        assert!(r.engine.mouse_down(&r.tracker, &r.st, &r.env));
+        r.key(false);
+        r.engine.mouse_up(&r.st);
+        let fx = r.fx();
+        assert!(fx.iter().any(|e| matches!(e, Effect::RunClick(s) if s.action == ClickAction::Mute)), "{fx:?}");
+    }
+
+    #[test]
+    fn letting_go_of_the_key_settles_the_clicks_so_far() {
+        let mut r = Rig::new(); // the bottom-right corner has an action for one click and another for two
+        r.tracker.commit(&[(1, 0.98, 0.02)], true);
+        assert!(r.engine.mouse_down(&r.tracker, &r.st, &r.env));
+        r.engine.mouse_up(&r.st);
+        assert!(!r.fx().iter().any(|e| matches!(e, Effect::RunClick(_))), "waiting for a second click");
+        r.key(false);
+        assert!(r.fx().iter().any(|e| matches!(e, Effect::RunClick(_))));
+        assert!(r.engine.is_idle());
+    }
+
+    #[test]
+    fn a_scroll_glides_on_without_the_key_and_stops_when_it_is_pressed_again() {
+        let mut r = Rig::new();
+        r.st.section_mut(Section::Right).slide = SlideAction::Scroll;
+        flick_right_edge(&mut r, 0.02, 10);
+        r.env.advance(8);
+        r.lift();
+        r.fx();
+        r.key(false);
+        r.env.advance(MOMENTUM_TICK_MS as u64);
+        r.engine.momentum_tick(&r.env);
+        assert!(matches!(r.fx()[..], [Effect::Wheel { .. }]));
+        r.key(true); // for Ctrl+C, say
+        assert_eq!(r.fx(), vec![Effect::StopMomentumTimer]);
+    }
+
+    #[test]
+    fn a_list_goes_on_after_the_key_is_released() {
+        let mut r = Rig::new();
+        let step = |action, value: Option<&str>| ClickSpec { action, value: value.map(Into::into), ..Default::default() };
+        let steps = vec![step(ClickAction::Mute, None), step(ClickAction::Wait, Some("500")), step(ClickAction::Lock, None)];
+        r.st.section_mut(Section::ThreeTap).clicks = vec![ClickSpec { action: ClickAction::Several, steps, ..Default::default() }];
+        r.hand_tap(3);
+        r.fx();
+        r.key(false);
+        r.engine.step_timer_fired();
+        assert!(matches!(&r.fx()[..], [Effect::RunClick(s)] if s.action == ClickAction::Lock));
+    }
+
+    #[test]
+    fn pressing_the_key_with_a_finger_that_wandered_into_a_corner_is_no_tap() {
+        let mut r = Rig::new();
+        r.st.section_mut(Section::TopLeft).needs_click = Some(false);
+        r.key(false);
+        r.frame(&[(1, 0.02, 0.98)]);
+        r.frame(&[(1, 0.40, 0.40)]);
+        r.key(true);
+        r.frame(&[(1, 0.40, 0.40)]);
+        r.lift();
+        assert!(!r.fx().iter().any(|e| matches!(e, Effect::RunClick(_))));
     }
 
     // --- three to five fingers -------------------------------------------------------------

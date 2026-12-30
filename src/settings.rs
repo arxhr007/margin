@@ -272,6 +272,90 @@ pub enum Speed {
     Fast,
 }
 
+/// The keys that can turn gestures on while held.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub enum HoldKey {
+    LeftCtrl,
+    RightCtrl,
+    LeftAlt,
+    RightAlt,
+    LeftShift,
+    RightShift,
+    LeftWin,
+    RightWin,
+    CapsLock,
+    Menu,
+    Insert,
+    ScrollLock,
+    F13,
+    F14,
+    F15,
+    F16,
+    F17,
+    F18,
+    F19,
+    F20,
+    F21,
+    F22,
+    F23,
+    F24,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl HoldKey {
+    /// In drop-down order.
+    pub const ALL: [HoldKey; 24] = {
+        use HoldKey::*;
+        [
+            LeftCtrl, RightCtrl, LeftAlt, RightAlt, LeftShift, RightShift, LeftWin, RightWin, CapsLock, Menu, Insert,
+            ScrollLock, F13, F14, F15, F16, F17, F18, F19, F20, F21, F22, F23, F24,
+        ]
+    };
+
+    pub fn vk(self) -> u16 {
+        match self {
+            HoldKey::LeftCtrl => 0xA2,
+            HoldKey::RightCtrl => 0xA3,
+            HoldKey::LeftAlt => 0xA4,
+            HoldKey::RightAlt => 0xA5,
+            HoldKey::LeftShift => 0xA0,
+            HoldKey::RightShift => 0xA1,
+            HoldKey::LeftWin => 0x5B,
+            HoldKey::RightWin => 0x5C,
+            HoldKey::CapsLock => 0x14,
+            HoldKey::Menu => 0x5D,
+            HoldKey::Insert => 0x2D,
+            HoldKey::ScrollLock => 0x91,
+            f => 0x7C + (f as u16 - HoldKey::F13 as u16),
+        }
+    }
+
+    pub fn name(self) -> String {
+        match self {
+            HoldKey::LeftCtrl => "Left Ctrl".into(),
+            HoldKey::RightCtrl => "Right Ctrl".into(),
+            HoldKey::LeftAlt => "Left Alt".into(),
+            HoldKey::RightAlt => "Right Alt".into(),
+            HoldKey::LeftShift => "Left Shift".into(),
+            HoldKey::RightShift => "Right Shift".into(),
+            HoldKey::LeftWin => "Left Windows".into(),
+            HoldKey::RightWin => "Right Windows".into(),
+            HoldKey::CapsLock => "Caps Lock".into(),
+            HoldKey::Menu => "Menu key".into(),
+            HoldKey::Insert => "Insert".into(),
+            HoldKey::ScrollLock => "Scroll Lock".into(),
+            f => format!("{f:?}"),
+        }
+    }
+
+    /// Ctrl, Alt, Shift and the Windows keys do nothing by themselves, so apps can go on seeing them until a
+    /// gesture starts. The others would type or toggle something, so apps never see them.
+    pub fn is_modifier(self) -> bool {
+        (self as u16) < HoldKey::CapsLock as u16
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 #[serde(default)]
 pub struct ClickSpec {
@@ -481,6 +565,9 @@ pub struct Settings {
     /// Windows: Margin turns itself off while a full-screen app or game is in front.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub off_in_fullscreen: bool,
+    /// Windows: gestures only start while this key is held.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hold_key: Option<HoldKey>,
     /// Per-app sections that replace the ones above while that app is in front (Windows).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub apps: Vec<AppProfile>,
@@ -518,6 +605,7 @@ impl Default for Settings {
             entry_strip: 0.04,
             sections: defaults(),
             off_in_fullscreen: false,
+            hold_key: None,
             apps: Vec::new(),
         }
     }
@@ -1217,6 +1305,29 @@ mod tests {
         let text = serde_json::to_string(&st).unwrap();
         assert!(text.contains("\"offInFullscreen\":true"));
         assert!(parse(&text).unwrap().off_in_fullscreen);
+    }
+
+    #[test]
+    fn hold_key_is_left_out_until_set() {
+        let mut st = Settings::default();
+        assert!(!serde_json::to_string(&st).unwrap().contains("holdKey"));
+        st.hold_key = Some(HoldKey::RightCtrl);
+        let text = serde_json::to_string(&st).unwrap();
+        assert!(text.contains("\"holdKey\":\"rightCtrl\""));
+        assert_eq!(parse(&text).unwrap().hold_key, Some(HoldKey::RightCtrl));
+        assert_eq!(parse(r#"{ "holdKey": "f13" }"#).unwrap().hold_key, Some(HoldKey::F13));
+        assert_eq!(parse(r#"{ "holdKey": null }"#).unwrap().hold_key, None);
+    }
+
+    #[test]
+    fn hold_keys_have_their_windows_codes_and_names() {
+        let list: Vec<_> = HoldKey::ALL.iter().map(|k| (k.vk(), k.name())).collect();
+        assert_eq!(list[..2], [(0xA2, "Left Ctrl".into()), (0xA3, "Right Ctrl".into())]);
+        assert_eq!((list[12].clone(), list[23].clone()), ((0x7C, "F13".into()), (0x87, "F24".into())));
+        let codes: std::collections::HashSet<_> = list.iter().map(|k| k.0).collect();
+        assert_eq!(codes.len(), HoldKey::ALL.len(), "each key once");
+        assert_eq!(HoldKey::ALL.iter().filter(|k| k.is_modifier()).count(), 8);
+        assert!(HoldKey::RightWin.is_modifier() && !HoldKey::CapsLock.is_modifier());
     }
 
     #[test]

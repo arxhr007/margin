@@ -21,7 +21,7 @@ use super::pad_view::{self, WM_PAD_CLICKED};
 use crate::app;
 use crate::keys;
 use crate::labels;
-use crate::settings::{self, AppProfile, ClickAction, ClickSpec, Section, SectionSettings, Settings, SlideAction, Speed, CORNER_SLOTS, LONG_PRESS_SLOT, MAX_STEPS};
+use crate::settings::{self, AppProfile, ClickAction, ClickSpec, HoldKey, Section, SectionSettings, Settings, SlideAction, Speed, CORNER_SLOTS, LONG_PRESS_SLOT, MAX_STEPS};
 use crate::startup;
 
 // control ids
@@ -35,6 +35,7 @@ const ID_REMOVE_APP: u16 = 106;
 const ID_FULLSCREEN: u16 = 107;
 const ID_EXPORT: u16 = 108;
 const ID_IMPORT: u16 = 109;
+const ID_HOLD_KEY: u16 = 110;
 const ID_SLIDE: u16 = 200;
 const ID_PRESET: u16 = 201;
 const ID_FWD_BOX: u16 = 202;
@@ -122,6 +123,8 @@ struct Ui {
     speed: HWND,
     startup: HWND,
     fullscreen: HWND,
+    hold_key: HWND,
+    hold_key_cap: HWND,
     /// "Settings for:" list of All apps and the per-app profiles, with its Add / Remove buttons
     profile: HWND,
     add_app: HWND,
@@ -250,8 +253,8 @@ pub fn show() {
 
 /// The settings were replaced from settings.json: show the new values if the window is open.
 pub fn reload() {
-    let Some((hwnd, enabled, activation, speed, edge_trk, corner_trk, pad, fullscreen)) =
-        ui(|u| (u.hwnd, u.enabled, u.activation, u.speed, u.edge_trk, u.corner_trk, u.pad, u.fullscreen))
+    let Some((hwnd, enabled, activation, speed, edge_trk, corner_trk, pad, fullscreen, hold_key)) =
+        ui(|u| (u.hwnd, u.enabled, u.activation, u.speed, u.edge_trk, u.corner_trk, u.pad, u.fullscreen, u.hold_key))
     else {
         return;
     };
@@ -263,6 +266,7 @@ pub fn reload() {
         set_all_click_box(activation, &st);
         SendMessageW(speed, CB_SETCURSEL, WPARAM(st.speed as usize), LPARAM(0));
         SendMessageW(fullscreen, BM_SETCHECK, WPARAM(st.off_in_fullscreen as usize), LPARAM(0));
+        SendMessageW(hold_key, CB_SETCURSEL, WPARAM(hold_key_index(st.hold_key)), LPARAM(0));
         refresh_switch_control(enabled, st.enabled);
         SendMessageW(edge_trk, TBM_SETPOS, WPARAM(1), LPARAM(pct(st.edge_depth, 5, 25) as isize));
         SendMessageW(corner_trk, TBM_SETPOS, WPARAM(1), LPARAM(pct(st.corner_size, 8, 30) as isize));
@@ -350,6 +354,8 @@ fn create() {
                 speed: HWND::default(),
                 startup: HWND::default(),
                 fullscreen: HWND::default(),
+                hold_key: HWND::default(),
+                hold_key_cap: HWND::default(),
                 profile: HWND::default(),
                 add_app: HWND::default(),
                 remove_app: HWND::default(),
@@ -437,6 +443,8 @@ fn create_controls(hwnd: HWND) {
     let enabled = make_child(hwnd, w!("BUTTON"), switch_text(st.enabled), BS_OWNERDRAW as u32 | tab, 0, ID_ENABLED, font);
     // one box for every edge and corner at once; it shows a dash when they differ
     let activation = make_child(hwnd, w!("BUTTON"), "Every edge and corner needs a click (untick: a tap is enough)", BS_3STATE | tab, 0, ID_ACTIVATION, font);
+    let hold_key_cap = make_child(hwnd, w!("STATIC"), "Works while holding:", 0, 0, 0, font);
+    let hold_key = make_child(hwnd, w!("COMBOBOX"), "", CBS_DROPDOWNLIST | WS_VSCROLL.0 | tab, 0, ID_HOLD_KEY, font);
     let speed = make_child(hwnd, w!("COMBOBOX"), "", CBS_DROPDOWNLIST | WS_VSCROLL.0 | tab, 0, ID_SPEED, font);
     let startup = make_child(hwnd, w!("BUTTON"), "Start with Windows", BS_AUTOCHECKBOX | tab, 0, ID_STARTUP, font);
     let fullscreen = make_child(hwnd, w!("BUTTON"), "Turn off while a full-screen app or game is in front", BS_AUTOCHECKBOX | tab, 0, ID_FULLSCREEN, font);
@@ -455,6 +463,11 @@ fn create_controls(hwnd: HWND) {
             SendMessageW(speed, CB_ADDSTRING, WPARAM(0), LPARAM(wide(text).as_ptr() as isize));
         }
         SendMessageW(speed, CB_SETCURSEL, WPARAM(st.speed as usize), LPARAM(0));
+        SendMessageW(hold_key, CB_ADDSTRING, WPARAM(0), LPARAM(wide("No key needed").as_ptr() as isize));
+        for key in HoldKey::ALL {
+            SendMessageW(hold_key, CB_ADDSTRING, WPARAM(0), LPARAM(wide(&key.name()).as_ptr() as isize));
+        }
+        SendMessageW(hold_key, CB_SETCURSEL, WPARAM(hold_key_index(st.hold_key)), LPARAM(0));
         SendMessageW(startup, BM_SETCHECK, WPARAM(startup::enabled() as usize), LPARAM(0));
         SendMessageW(fullscreen, BM_SETCHECK, WPARAM(st.off_in_fullscreen as usize), LPARAM(0));
     }
@@ -498,6 +511,8 @@ fn create_controls(hwnd: HWND) {
         u.speed = speed;
         u.startup = startup;
         u.fullscreen = fullscreen;
+        u.hold_key = hold_key;
+        u.hold_key_cap = hold_key_cap;
         u.pad = pad;
         u.group = group;
         u.edge_trk = edge_trk;
@@ -508,10 +523,33 @@ fn create_controls(hwnd: HWND) {
     fill_profiles();
 }
 
+/// The key's entry in its drop-down; the first one is "No key needed".
+fn hold_key_index(key: Option<HoldKey>) -> usize {
+    key.and_then(|k| HoldKey::ALL.iter().position(|a| *a == k)).map_or(0, |i| i + 1)
+}
+
+/// The line at the bottom: what the chosen view edits, or how to use the window.
+fn show_tip() {
+    let Some(tip) = ui(|u| u.tip) else { return };
+    let text = match (selected_profile(), app::read_settings(|s| s.hold_key).flatten()) {
+        (Some(app), _) => format!("Orange: different in {app}. The rest uses the settings for all apps until you tick \"Different in {app}\"."),
+        (None, Some(key)) => {
+            let name = key.name();
+            let else_ = if key.is_modifier() { "It still works in keyboard shortcuts." } else { "It does nothing else while Margin is on." };
+            format!("Edges, corners and gestures work only while you hold {name}. {else_}")
+        }
+        (None, None) => TIP_ALL_APPS.to_string(),
+    };
+    let t = wide(&text);
+    unsafe {
+        let _ = SetWindowTextW(tip, PCWSTR(t.as_ptr()));
+    }
+}
+
 /// Fills the "Settings for" list and selects the chosen app, falling back to all apps when that app's
 /// profile is gone.
 fn fill_profiles() {
-    let Some((profile, remove, tip)) = ui(|u| (u.profile, u.remove_app, u.tip)) else { return };
+    let Some((profile, remove)) = ui(|u| (u.profile, u.remove_app)) else { return };
     let apps: Vec<String> = app::read_settings(|s| s.apps.iter().map(|p| settings::app_name(&p.app)).collect()).unwrap_or_default();
     let chosen = selected_profile().map(|a| settings::app_name(&a)).filter(|a| apps.contains(a));
     PROFILE.with(|p| *p.borrow_mut() = chosen.clone());
@@ -525,15 +563,9 @@ fn fill_profiles() {
         let index = chosen.and_then(|c| apps.iter().position(|a| *a == c)).map_or(0, |i| i + 1);
         SendMessageW(profile, CB_SETCURSEL, WPARAM(index), LPARAM(0));
         let _ = EnableWindow(remove, index > 0);
-        // the hint line explains what the chosen view edits
-        let text = match selected_profile() {
-            Some(app) => format!("Orange: different in {app}. The rest uses the settings for all apps until you tick \"Different in {app}\"."),
-            None => TIP_ALL_APPS.to_string(),
-        };
-        let t = wide(&text);
-        let _ = SetWindowTextW(tip, PCWSTR(t.as_ptr()));
     }
     LOADING.with(|l| l.set(false));
+    show_tip();
 }
 
 fn move_to(h: HWND, x: i32, y: i32, w: i32, hgt: i32) {
@@ -565,7 +597,10 @@ fn layout(hwnd: HWND) {
     let r3 = r2 + row_h + px(8.0, s);
     let mid = (switch_h - row_h) / 2; // centres the first row's other controls on the switch
     move_to(enabled, m - px(2.0, s), r1, px(205.0, s), switch_h);
-    move_to(activation, m + px(220.0, s), r1 + mid, px(480.0, s), row_h);
+    move_to(activation, m + px(220.0, s), r1 + mid, px(345.0, s), row_h);
+    let (hold_key, hold_key_cap) = ui(|u| (u.hold_key, u.hold_key_cap)).unwrap_or_default();
+    move_to(hold_key_cap, cw - m - px(250.0, s), r1 + mid + px(4.0, s), px(120.0, s), px(20.0, s));
+    move_to(hold_key, cw - m - px(125.0, s), r1 + mid, px(125.0, s), px(320.0, s));
     move_to(fixed[0], m, r2 + px(4.0, s), px(50.0, s), px(20.0, s));
     move_to(speed, m + px(55.0, s), r2, px(100.0, s), px(160.0, s));
     move_to(startup, m + px(180.0, s), r2, px(160.0, s), row_h);
@@ -1297,6 +1332,12 @@ fn on_command(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
             app::edit_settings(|s| s.off_in_fullscreen = on);
             changed();
         }
+        ID_HOLD_KEY if code == CBN_SELCHANGE => {
+            let key = combo_index(control).checked_sub(1).and_then(|i| HoldKey::ALL.get(i).copied());
+            app::edit_settings(|s| s.hold_key = key);
+            changed();
+            show_tip();
+        }
         ID_SPLIT if code == 0 => {
             let split = is_checked(control);
             edit_section(section, |v| v.set_split(split));
@@ -1736,7 +1777,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_GETMINMAXINFO => {
             let dpi = GetDpiForWindow(hwnd).max(96);
             let info = &mut *(lparam.0 as *mut MINMAXINFO);
-            info.ptMinTrackSize.x = (800.0 * dpi as f32 / 96.0) as i32;
+            info.ptMinTrackSize.x = (860.0 * dpi as f32 / 96.0) as i32;
             info.ptMinTrackSize.y = (670.0 * dpi as f32 / 96.0) as i32;
             return LRESULT(0);
         }
@@ -1852,7 +1893,7 @@ fn rebuild_for_dpi(hwnd: HWND, dpi: u32) {
     destroy_detail();
     let fixed: Vec<HWND> = ui(|u| {
         let mut all = std::mem::take(&mut u.fixed);
-        all.extend([u.enabled, u.activation, u.speed, u.startup, u.fullscreen, u.pad, u.group, u.edge_trk, u.corner_trk, u.tip]);
+        all.extend([u.enabled, u.activation, u.speed, u.startup, u.fullscreen, u.hold_key, u.hold_key_cap, u.pad, u.group, u.edge_trk, u.corner_trk, u.tip]);
         all.extend([u.profile, u.add_app, u.remove_app, u.export, u.import]);
         all
     })
