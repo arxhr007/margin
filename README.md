@@ -94,6 +94,10 @@ cargo build --release     # target/release/margin  (margin.exe on Windows)
     <td width="50%"><img src="docs/images/custom-keys.png" alt="Custom keys editor with Alt+Tab recorded for the top edge"><br><sub><b>Custom keys.</b> Record a shortcut for each slide direction, or pick a preset.</sub></td>
     <td width="50%"><img src="docs/images/corner-actions.png" alt="Corner editor with different actions for one, two and three presses and for press and hold"><br><sub><b>Corners.</b> One, two or three presses, or a press and hold, each run a different action.</sub></td>
   </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/actions.png" alt="The editor for a five-finger tap that opens Notepad, waits 800 ms, presses Ctrl+V and puts the window on the left half of the screen"><br><sub><b>Several actions.</b> One press, tap or swipe can do up to 20 things in a row.</sub></td>
+    <td width="50%"><img src="docs/images/hold-key.png" alt="The settings window with Right Ctrl chosen at Works while holding"><br><sub><b>Only while holding a key.</b> Gestures wait until you hold it, so none starts by accident.</sub></td>
+  </tr>
 </table>
 
 <p align="center">
