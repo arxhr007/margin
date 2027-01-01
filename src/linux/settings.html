@@ -358,8 +358,13 @@ function renderEditor() {
       h += `<label class="inline"><input type="checkbox" id="reverse"${s.reverse ? " checked" : ""}> Reverse direction (natural scrolling)</label><br>`;
       h += `<label class="inline"><input type="checkbox" id="momentum"${s.momentum !== false ? " checked" : ""}> Keep scrolling after a quick flick</label>`;
     }
-    if (isGesture(selected) && ["tracks", "desktops", "custom"].includes(s.slide) && !(s.slide === "custom" && s.holdModifiers)) {
-      h += `<label class="inline" style="margin-top:8px"><input type="checkbox" id="repeat"${s.repeat ? " checked" : ""}> Repeat for as long as the fingers move</label><p class="hint">Unticked, one swipe presses it once.</p>`;
+    const once = s.slide === "actions" || isGesture(selected) && ["tracks", "desktops", "custom"].includes(s.slide) && !(s.slide === "custom" && s.holdModifiers);
+    if (once) {
+      h += `<label class="inline" style="margin-top:8px"><input type="checkbox" id="repeat"${s.repeat ? " checked" : ""}> Repeat for as long as the ${isGesture(selected) ? "fingers move" : "finger moves"}</label><p class="hint">Unticked, it happens once each time.</p>`;
+    }
+    if (s.slide && s.slide !== "off" && (!once || s.repeat)) {
+      const own = s.stepPercent, sizes = [...new Set([1, 2, 3, 4, 6, 8, 10, 15, 20, 25, 30, ...(own ? [own] : [])])];
+      h += `<div class="field" style="margin-top:8px"><span>Distance per step:</span><select id="stepPercent"><option value="">Automatic</option>${sizes.map(p => `<option value="${esc(p)}"${p === own ? " selected" : ""}>${esc(p)}% of touchpad</option>`).join("")}</select></div>`;
     }
     if (split) h += `<p class="hint">A slide keeps the action of the half it started in.</p>`;
   } else {
@@ -517,7 +522,8 @@ $("#editor").addEventListener("change", e => {
     s.forward = f; s.back = b; s.holdModifiers = hold; changed(); renderEditor();
   } else if (t.id === "hold") { s.holdModifiers = t.checked; changed(); if (isGesture(selected)) renderEditor(); }
   else if (t.id === "holdMs") { if (+t.value === 500) delete S.holdMs; else S.holdMs = +t.value; changed(); }
-  else if (t.id === "repeat") { if (t.checked) s.repeat = true; else delete s.repeat; changed(); }
+  else if (t.id === "repeat") { if (t.checked) s.repeat = true; else delete s.repeat; changed(); renderEditor(); }
+  else if (t.id === "stepPercent") { if (t.value) s.stepPercent = +t.value; else delete s.stepPercent; changed(); }
   else if (t.id === "reverse") { if (t.checked) s.reverse = true; else delete s.reverse; changed(); renderEditor(); }
   else if (t.id === "momentum") { if (t.checked) delete s.momentum; else s.momentum = false; changed(); }
   else if (t.id === "needsClick") {

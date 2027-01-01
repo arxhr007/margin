@@ -467,10 +467,14 @@ pub struct SectionSettings {
     /// (left and right edges) or left half (top and bottom edges), and these the other half.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub second_half: Option<Box<SectionSettings>>,
-    /// Swipes with tracks, desktops or custom keys: go on for as long as the fingers move. Unset, one
-    /// swipe is one press.
+    /// Swipes with tracks, desktops or custom keys, and edges and swipes with actions: go on for as long
+    /// as the fingers move. Unset, one swipe is one press.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub repeat: bool,
+    /// How far the fingers move for each step, in percent of the touchpad. Unset: follows `speed`. Read
+    /// it with [`SectionSettings::step`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step_percent: Option<f32>,
 }
 
 impl ClickSpec {
@@ -534,7 +538,14 @@ impl SectionSettings {
         momentum: None,
         second_half: None,
         repeat: false,
+        step_percent: None,
     };
+
+    /// The distance per step chosen for this section, as a fraction of the touchpad.
+    pub fn step(&self) -> Option<f32> {
+        self.step_percent.map(|p| p.clamp(1.0, 50.0) / 100.0)
+    }
+
 
     /// The settings of one half of an edge: the edge's own for the first half, or the second half's
     /// when the edge is split. An edge that isn't split uses its own settings for both.
@@ -635,6 +646,9 @@ pub struct Settings {
     /// How long to press or touch for a press and hold, in milliseconds. Read it with [`Settings::hold_ms`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hold_ms: Option<u32>,
+    /// Windows: don't show Margin's on-screen display for brightness and seeking.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hide_popup: bool,
     /// Per-app sections that replace the ones above while that app is in front (Windows).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub apps: Vec<AppProfile>,
@@ -674,6 +688,7 @@ impl Default for Settings {
             off_in_fullscreen: false,
             hold_key: None,
             hold_ms: None,
+            hide_popup: false,
             apps: Vec::new(),
         }
     }
@@ -1518,6 +1533,21 @@ mod tests {
         let dir = temp_dir("missing");
         assert!(matches!(read_from(&dir.join("settings.json")), Ok(None)));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn step_distance_and_hidden_popup_are_left_out_until_set() {
+        let mut st = Settings::default();
+        let json = serde_json::to_string(&st).unwrap();
+        assert!(!json.contains("stepPercent") && !json.contains("hidePopup"));
+        assert_eq!(st.section(Section::Left).step(), None);
+        st.hide_popup = true;
+        st.section_mut(Section::Left).step_percent = Some(10.0);
+        assert_eq!(parse(&serde_json::to_string(&st).unwrap()).unwrap(), st);
+        for (text, step) in [("2.5", 0.025), ("10", 0.1), ("0", 0.01), ("900", 0.5)] {
+            let st = parse(&format!(r#"{{ "sections": {{ "left": {{ "stepPercent": {text} }} }} }}"#)).unwrap();
+            assert_eq!(st.section(Section::Left).step(), Some(step));
+        }
     }
 
     #[test]

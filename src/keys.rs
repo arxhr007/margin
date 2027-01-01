@@ -332,6 +332,12 @@ mod send {
         (is_down(VK_CONTROL.0) || matches!(held, 0xA2 | 0xA3)) && (is_down(VK_SHIFT.0) || matches!(held, 0xA0 | 0xA1))
     }
 
+    /// Ctrl, Alt or Shift held, apart from `held`, the key gestures wait for.
+    pub fn modifier_held(held: u16) -> bool {
+        // AltGr is the right Alt key with a left Ctrl that Windows adds
+        (0xA0..=0xA5).any(|vk| vk != held && !(held == 0xA5 && vk == 0xA2) && is_down(vk))
+    }
+
     pub fn caps_lock_on() -> bool {
         unsafe { GetKeyState(VK_CAPITAL.0 as i32) & 1 != 0 }
     }
@@ -345,4 +351,4 @@ mod send {
 }
 
 #[cfg(windows)]
-pub use send::{caps_lock_on, combo, ctrl_wheel, fine_modifiers_held, hold, is_down, let_go, tap, wheel};
+pub use send::{caps_lock_on, combo, ctrl_wheel, fine_modifiers_held, hold, is_down, let_go, modifier_held, tap, wheel};

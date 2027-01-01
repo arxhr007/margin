@@ -76,6 +76,8 @@ pub trait Env {
     fn now_ms(&self) -> u64;
     /// Ctrl + Shift held: fine steps.
     fn fine_held(&self) -> bool;
+    /// Ctrl, Alt or Shift held, other than the key gestures wait for.
+    fn modifier_held(&self) -> bool;
 }
 
 /// Something for the app to do. Effects come out in the order they must run.
@@ -320,7 +322,12 @@ impl Engine {
 
     /// Several fingers landed and lifted again: run what one tap does, or count it when two or three taps
     /// do something else.
-    fn finger_tap(&mut self, tap: Section, st: &Settings, now: u64) {
+    fn finger_tap(&mut self, tap: Section, st: &Settings, env: &dyn Env) {
+        if tap == Section::TwoTap && env.modifier_held() {
+            self.finish_clicks(st); // taps before this one
+            return; // the user wants the normal right click
+        }
+        let now = env.now_ms();
         let clicks = &st.section(tap).clicks;
         let first = clicks.first().filter(|c| !c.is_unset());
         if tap == Section::TwoTap && first.is_some() {
@@ -347,7 +354,7 @@ impl Engine {
             let Some(tap) = Section::gesture(f.starts.len(), Move::Tap) else { return };
             let tapped = !f.done && !f.moved && now.saturating_sub(f.began) <= FINGER_TAP_MS;
             if tapped && st.section(tap).clicks.iter().any(|c| !c.is_unset()) {
-                self.finger_tap(tap, st, now);
+                self.finger_tap(tap, st, env);
             } else if self.click_corner.is_some_and(Section::is_gesture) {
                 self.finish_clicks(st); // this touch was no further tap
             }
@@ -600,7 +607,7 @@ impl Engine {
             // travel, sent in small pieces. `steps` counts the wheel units sent so far.
             // Fine mode doesn't apply: Ctrl+Shift held would turn the wheel into zoom or sideways scrolling.
             let sign = if run.cfg.reverse { -1.0 } else { 1.0 };
-            let exact = sign * travel * 120.0 / step_size(run.action, st);
+            let exact = sign * travel * 120.0 / step_size(&run.cfg, st);
             let now = env.now_ms();
             let horizontal = !run.section.is_vertical();
             let Some(run) = &mut self.run else { return };
@@ -621,7 +628,7 @@ impl Engine {
             }
             ((travel / SWIPE_ONCE_TRAVEL) as i32).signum()
         } else {
-            (travel / step_size(run.action, st)) as i32 // truncates toward zero, like the C# cast
+            (travel / step_size(&run.cfg, st)) as i32 // truncates toward zero, like the C# cast
         };
         let delta = target - run.steps;
         if delta == 0 {
@@ -631,10 +638,10 @@ impl Engine {
         if let Some(run) = &mut self.run {
             run.steps = target;
         }
-        self.perform(&cfg, action, delta, target, env);
+        self.perform(&cfg, action, delta, target, st, env);
     }
 
-    fn perform(&mut self, cfg: &SectionSettings, action: SlideAction, delta: i32, total: i32, env: &dyn Env) {
+    fn perform(&mut self, cfg: &SectionSettings, action: SlideAction, delta: i32, total: i32, st: &Settings, env: &dyn Env) {
         let fine = env.fine_held();
         let n = delta.unsigned_abs();
         let forward = delta > 0;
@@ -649,6 +656,9 @@ impl Engine {
             }
             SlideAction::Seek => {
                 self.effects.push(Effect::Tap { vk: if forward { keys::RIGHT } else { keys::LEFT }, times: n });
+                if st.hide_popup {
+                    return;
+                }
                 let label = if total >= 0 {
                     format!("\u{23E9}  +{}s", total * 5)
                 } else {
@@ -677,7 +687,7 @@ impl Engine {
             SlideAction::Actions => {
                 let spec = cfg.corner_slot(if forward { 0 } else { 1 });
                 if !spec.is_unset() {
-                    self.run_click(spec);
+                    (0..n).for_each(|_| self.run_click(spec.clone()));
                 }
             }
             SlideAction::Desktops => self.effects.push(Effect::Combo {
@@ -1018,25 +1028,29 @@ fn two_fingers_used(st: &Settings) -> bool {
     geometry::is_assigned(Section::TwoAcross, st) || geometry::is_assigned(Section::TwoTap, st)
 }
 
-/// Swipes that press something do it once, unless the user wants them to go on. A held modifier
+/// Swipes that press something, and slides that run an action, do it once, unless the user wants them to go on. A held modifier
 /// (Alt+Tab) only makes sense when they go on.
-fn presses_once(s: Section, cfg: &SectionSettings) -> bool {
+pub fn presses_once(s: Section, cfg: &SectionSettings) -> bool {
     if cfg.slide == SlideAction::Actions {
-        return true;
+        return !cfg.repeat;
     }
     let steps = matches!(cfg.slide, SlideAction::Tracks | SlideAction::Desktops | SlideAction::Custom);
     let holds = cfg.slide == SlideAction::Custom && cfg.hold_modifiers;
     s.is_gesture() && steps && !holds && !cfg.repeat
 }
 
-fn step_size(a: SlideAction, st: &Settings) -> f32 {
+fn step_size(cfg: &SectionSettings, st: &Settings) -> f32 {
+    if let Some(step) = cfg.step() {
+        return step;
+    }
     let base = match st.speed {
         Speed::Slow => 0.06,
         Speed::Fast => 0.03,
         Speed::Medium => 0.042,
     };
     // Discrete actions (tabs, tracks, desktops, custom keys) get bigger steps so one swipe doesn't overshoot.
-    if matches!(a, SlideAction::Tabs | SlideAction::Tracks | SlideAction::Desktops | SlideAction::Custom) {
+    use SlideAction::*;
+    if matches!(cfg.slide, Tabs | Tracks | Desktops | Custom | Actions) {
         base * 2.5
     } else {
         base
@@ -1052,11 +1066,12 @@ mod tests {
     struct FakeEnv {
         now: Cell<u64>,
         fine: Cell<bool>,
+        modifier: Cell<bool>,
     }
 
     impl FakeEnv {
         fn new() -> Self {
-            FakeEnv { now: Cell::new(1_000), fine: Cell::new(false) }
+            FakeEnv { now: Cell::new(1_000), fine: Cell::new(false), modifier: Cell::new(false) }
         }
         fn advance(&self, ms: u64) {
             self.now.set(self.now.get() + ms);
@@ -1069,6 +1084,9 @@ mod tests {
         }
         fn fine_held(&self) -> bool {
             self.fine.get()
+        }
+        fn modifier_held(&self) -> bool {
+            self.modifier.get()
         }
     }
 
@@ -2365,6 +2383,69 @@ mod tests {
         v.long_press = ClickSpec::of(ClickAction::Mute);
         r.hand_tap(2);
         assert!(!r.engine.mouse_down(&r.tracker, &r.st, &r.env));
+    }
+
+    #[test]
+    fn a_two_finger_tap_with_a_modifier_stays_a_right_click() {
+        let mut r = Rig::new();
+        let clicks = [ClickAction::PlayPause, ClickAction::NextTrack].map(ClickSpec::of);
+        for clicks in [clicks[..1].to_vec(), clicks.to_vec()] {
+            r.st.section_mut(Section::TwoTap).clicks = clicks;
+            r.env.modifier.set(true);
+            r.hand_tap(2);
+            assert_eq!(ran(&r.fx()), []);
+            assert!(!r.engine.mouse_down(&r.tracker, &r.st, &r.env), "apps get the click");
+            r.env.modifier.set(false);
+            r.hand_tap(2);
+            assert!(r.engine.mouse_down(&r.tracker, &r.st, &r.env), "hidden again without the key");
+            r.engine.mouse_up(&r.st);
+            r.engine.click_timer_fired(&r.st);
+            assert_eq!(ran(&r.fx()), [ClickAction::PlayPause]);
+        }
+        // other taps don't right-click, so they work with the key as well
+        r.st.section_mut(Section::ThreeTap).clicks = vec![ClickSpec::of(ClickAction::Mute)];
+        r.env.modifier.set(true);
+        r.hand_tap(3);
+        assert_eq!(ran(&r.fx()), [ClickAction::Mute]);
+    }
+
+    #[test]
+    fn a_section_can_have_its_own_distance_per_step() {
+        let mut r = Rig::new();
+        r.st.section_mut(Section::TwoAcross).slide = SlideAction::Seek;
+        let mut seeks = |percent: Option<f32>| {
+            r.st.section_mut(Section::TwoAcross).step_percent = percent;
+            r.hand_swipe(2, 0.4, 0.0);
+            r.fx().iter().map(|e| if let Effect::Tap { times, .. } = e { *times } else { 0 }).sum::<u32>()
+        };
+        let (usual, short, long) = (seeks(None), seeks(Some(2.0)), seeks(Some(15.0)));
+        assert!(short > usual && usual > long && (1..=2).contains(&long), "{short} {usual} {long}");
+    }
+
+    #[test]
+    fn actions_can_repeat_along_a_swipe() {
+        let mut r = Rig::new();
+        let v = r.st.section_mut(Section::ThreeAcross);
+        v.slide = SlideAction::Actions;
+        v.repeat = true;
+        v.step_percent = Some(10.0);
+        *v.corner_slot_mut(0) = ClickSpec::of(ClickAction::NextTab);
+        r.hand_swipe(3, 0.4, 0.0);
+        let n = runs(r.fx()).len();
+        assert!((3..=4).contains(&n), "{n}");
+    }
+
+    #[test]
+    fn the_seek_display_can_be_hidden() {
+        let mut r = Rig::new();
+        r.st.section_mut(Section::TwoAcross).slide = SlideAction::Seek;
+        for hide in [false, true] {
+            r.st.hide_popup = hide;
+            r.hand_swipe(2, 0.4, 0.0);
+            let fx = r.fx();
+            assert!(fx.iter().any(|e| matches!(e, Effect::Tap { .. })));
+            assert_eq!(fx.iter().any(|e| matches!(e, Effect::HudText(_))), !hide);
+        }
     }
 
     #[test]

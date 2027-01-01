@@ -28,6 +28,10 @@ impl Env for LinuxEnv {
     fn fine_held(&self) -> bool {
         false
     }
+    /// Nor is this: the desktop makes its right click of a two-finger tap either way.
+    fn modifier_held(&self) -> bool {
+        false
+    }
 }
 
 /// Edge slides on Linux always start by sliding in from the edge. Press-and-slide needs the click to be

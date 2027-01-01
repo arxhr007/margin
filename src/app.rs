@@ -56,6 +56,9 @@ impl Env for RealEnv {
     fn fine_held(&self) -> bool {
         keys::fine_modifiers_held(hook::held_key())
     }
+    fn modifier_held(&self) -> bool {
+        keys::modifier_held(hook::held_key())
+    }
 }
 
 pub struct State {
@@ -358,7 +361,9 @@ fn run_effect(effect: Effect) {
         }),
         Effect::BrightnessNudge(delta) => {
             let value = BRIGHTNESS.with(|b| b.borrow().as_ref().map_or(-1, |b| b.nudge(delta)));
-            if value >= 0 {
+            if value >= 0 && read_settings(|s| s.hide_popup).unwrap_or(false) {
+                // the user doesn't want to see it
+            } else if value >= 0 {
                 hud::show_level(&format!("Brightness  {value}%"), value);
             } else {
                 hud::show_text("Brightness not available");
