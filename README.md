@@ -102,7 +102,7 @@ cargo build --release     # target/release/margin  (margin.exe on Windows)
 
 <p align="center">
   <img src="docs/images/gestures.png" alt="The editor for a four-finger swipe left or right, set to Ctrl+Tab and Ctrl+Shift+Tab, with the table of gestures filled in under the touchpad map" width="760">
-  <br><sub><b>Gestures.</b> Swipe or tap with three, four or five fingers, here to switch browser tabs, change the volume and close a tab.</sub>
+  <br><sub><b>Gestures.</b> Swipe, tap, hold or pinch with two to five fingers, here to seek in a video, switch browser tabs, change the volume and zoom.</sub>
 </p>
 
 <p align="center">
