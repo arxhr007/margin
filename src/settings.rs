@@ -17,15 +17,30 @@ pub enum Section {
     TopRight,
     BottomLeft,
     BottomRight,
+    TwoAcross,
+    TwoTap,
     ThreeAcross,
     ThreeUpDown,
     ThreeTap,
+    ThreePinch,
     FourAcross,
     FourUpDown,
     FourTap,
+    FourPinch,
     FiveAcross,
     FiveUpDown,
     FiveTap,
+    FivePinch,
+}
+
+/// What several fingers can do together, in the order of the gesture table's columns.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Move {
+    Across,
+    UpDown,
+    /// Taps, and touching without moving.
+    Tap,
+    Pinch,
 }
 
 impl Section {
@@ -40,36 +55,42 @@ impl Section {
         Section::BottomRight,
     ];
 
-    /// Gestures with three to five fingers anywhere on the touchpad: swipes, then taps.
-    pub const GESTURES: [Section; 9] = [
-        Section::ThreeAcross,
-        Section::ThreeUpDown,
-        Section::ThreeTap,
-        Section::FourAcross,
-        Section::FourUpDown,
-        Section::FourTap,
-        Section::FiveAcross,
-        Section::FiveUpDown,
-        Section::FiveTap,
-    ];
+    /// Gestures with two to five fingers anywhere on the touchpad: a row for each number of fingers, a
+    /// column for each [`Move`]. Scrolling and zooming with two fingers belong to the system.
+    pub const GESTURES: [[Option<Section>; 4]; 4] = {
+        use Section::*;
+        [
+            [Some(TwoAcross), None, Some(TwoTap), None],
+            [Some(ThreeAcross), Some(ThreeUpDown), Some(ThreeTap), Some(ThreePinch)],
+            [Some(FourAcross), Some(FourUpDown), Some(FourTap), Some(FourPinch)],
+            [Some(FiveAcross), Some(FiveUpDown), Some(FiveTap), Some(FivePinch)],
+        ]
+    };
 
-    /// The swipe (`Some(vertical)`) or tap (`None`) with this many fingers.
-    pub fn gesture(fingers: usize, swipe: Option<bool>) -> Option<Section> {
-        let column = match swipe {
-            Some(false) => 0,
-            Some(true) => 1,
-            None => 2,
-        };
-        Self::GESTURES.get(fingers.checked_sub(3)? * 3 + column).copied()
+    pub fn gesture(fingers: usize, what: Move) -> Option<Section> {
+        Self::GESTURES.get(fingers.checked_sub(2)?)?[what as usize]
+    }
+
+    pub fn gestures() -> impl Iterator<Item = Section> {
+        Self::GESTURES.into_iter().flatten().flatten()
+    }
+
+    /// How many fingers a gesture takes; 1 for edges and corners.
+    pub fn fingers(self) -> usize {
+        Self::GESTURES.iter().position(|row| row.contains(&Some(self))).map_or(1, |i| i + 2)
     }
 
     pub fn is_gesture(self) -> bool {
-        Self::GESTURES.contains(&self)
+        self.fingers() > 1
+    }
+
+    pub fn is_pinch(self) -> bool {
+        matches!(self, Section::ThreePinch | Section::FourPinch | Section::FivePinch)
     }
 
     /// Sections that run an action once (corners and taps); the others are slid along.
     pub fn is_click(self) -> bool {
-        self.is_corner() || matches!(self, Section::ThreeTap | Section::FourTap | Section::FiveTap)
+        self.is_corner() || matches!(self, Section::TwoTap | Section::ThreeTap | Section::FourTap | Section::FiveTap)
     }
 
     /// The key used in settings.json.
@@ -83,15 +104,20 @@ impl Section {
             Section::TopRight => "topRight",
             Section::BottomLeft => "bottomLeft",
             Section::BottomRight => "bottomRight",
+            Section::TwoAcross => "twoFingerLeftRight",
+            Section::TwoTap => "twoFingerTap",
             Section::ThreeAcross => "threeFingerLeftRight",
             Section::ThreeUpDown => "threeFingerUpDown",
             Section::ThreeTap => "threeFingerTap",
+            Section::ThreePinch => "threeFingerPinch",
             Section::FourAcross => "fourFingerLeftRight",
             Section::FourUpDown => "fourFingerUpDown",
             Section::FourTap => "fourFingerTap",
+            Section::FourPinch => "fourFingerPinch",
             Section::FiveAcross => "fiveFingerLeftRight",
             Section::FiveUpDown => "fiveFingerUpDown",
             Section::FiveTap => "fiveFingerTap",
+            Section::FivePinch => "fiveFingerPinch",
         }
     }
 
@@ -102,12 +128,13 @@ impl Section {
         )
     }
 
-    /// Left and right edges are slid up/down; top and bottom left/right.
+    /// Left and right edges are slid up/down; top and bottom left/right. A pinch counts as up (out) and
+    /// down (in).
     pub fn is_vertical(self) -> bool {
         matches!(
             self,
             Section::Left | Section::Right | Section::ThreeUpDown | Section::FourUpDown | Section::FiveUpDown
-        )
+        ) || self.is_pinch()
     }
 
     pub fn name(self) -> &'static str {
@@ -120,15 +147,20 @@ impl Section {
             Section::TopRight => "Top-right corner",
             Section::BottomLeft => "Bottom-left corner",
             Section::BottomRight => "Bottom-right corner",
+            Section::TwoAcross => "Two-finger swipe left / right",
+            Section::TwoTap => "Two-finger tap",
             Section::ThreeAcross => "Three-finger swipe left / right",
             Section::ThreeUpDown => "Three-finger swipe up / down",
             Section::ThreeTap => "Three-finger tap",
+            Section::ThreePinch => "Three-finger pinch",
             Section::FourAcross => "Four-finger swipe left / right",
             Section::FourUpDown => "Four-finger swipe up / down",
             Section::FourTap => "Four-finger tap",
+            Section::FourPinch => "Four-finger pinch",
             Section::FiveAcross => "Five-finger swipe left / right",
             Section::FiveUpDown => "Five-finger swipe up / down",
             Section::FiveTap => "Five-finger tap",
+            Section::FivePinch => "Five-finger pinch",
         }
     }
 }
@@ -194,6 +226,15 @@ pub enum ClickAction {
     /// Moves the window in front to the next screen.
     NextScreen,
     CloseWindow,
+    /// These press the shortcut every common browser has for it, see [`ClickAction::browser_shortcut`].
+    NewTab,
+    CloseTab,
+    ReopenTab,
+    NextTab,
+    PrevTab,
+    PageBack,
+    PageForward,
+    Reload,
     App,
     Url,
     Keys,
@@ -205,7 +246,7 @@ pub enum ClickAction {
 }
 
 impl ClickAction {
-    pub const ALL: [ClickAction; 22] = [
+    pub const ALL: [ClickAction; 30] = [
         ClickAction::None,
         ClickAction::Mute,
         ClickAction::PlayPause,
@@ -222,6 +263,14 @@ impl ClickAction {
         ClickAction::Minimize,
         ClickAction::NextScreen,
         ClickAction::CloseWindow,
+        ClickAction::NewTab,
+        ClickAction::CloseTab,
+        ClickAction::ReopenTab,
+        ClickAction::NextTab,
+        ClickAction::PrevTab,
+        ClickAction::PageBack,
+        ClickAction::PageForward,
+        ClickAction::Reload,
         ClickAction::App,
         ClickAction::Url,
         ClickAction::Keys,
@@ -233,6 +282,21 @@ impl ClickAction {
     /// What a click, tap or swipe can be set to.
     pub fn choices() -> impl Iterator<Item = ClickAction> {
         Self::ALL.into_iter().filter(|a| *a != ClickAction::Wait)
+    }
+
+    /// The shortcut for a browser action; the same in Chrome, Edge, Firefox, Brave, Opera and Vivaldi.
+    pub fn browser_shortcut(self) -> Option<&'static str> {
+        Some(match self {
+            ClickAction::NewTab => "Ctrl+T",
+            ClickAction::CloseTab => "Ctrl+W",
+            ClickAction::ReopenTab => "Ctrl+Shift+T",
+            ClickAction::NextTab => "Ctrl+Tab",
+            ClickAction::PrevTab => "Ctrl+Shift+Tab",
+            ClickAction::PageBack => "Alt+Left",
+            ClickAction::PageForward => "Alt+Right",
+            ClickAction::Reload => "Ctrl+R",
+            _ => return None,
+        })
     }
 
     /// What one step of a list can be set to.
@@ -568,6 +632,9 @@ pub struct Settings {
     /// Windows: gestures only start while this key is held.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hold_key: Option<HoldKey>,
+    /// How long to press or touch for a press and hold, in milliseconds. Read it with [`Settings::hold_ms`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hold_ms: Option<u32>,
     /// Per-app sections that replace the ones above while that app is in front (Windows).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub apps: Vec<AppProfile>,
@@ -606,6 +673,7 @@ impl Default for Settings {
             sections: defaults(),
             off_in_fullscreen: false,
             hold_key: None,
+            hold_ms: None,
             apps: Vec::new(),
         }
     }
@@ -638,6 +706,11 @@ impl Settings {
         self.sections
             .get(s.key())
             .unwrap_or_else(|| EMPTY.get_or_init(|| SectionSettings::EMPTY))
+    }
+
+    /// The time for a press and hold. A tap may take up to 400 ms, so it can't be shorter than that.
+    pub fn hold_ms(&self) -> u32 {
+        self.hold_ms.unwrap_or(500).clamp(400, 3000)
     }
 
     /// Mutable access, creating the section when missing.
@@ -781,13 +854,13 @@ impl Settings {
         for s in Section::ALL {
             tidy(self.section_mut(s), s.is_corner());
         }
-        for s in Section::GESTURES {
+        for s in Section::gestures() {
             if let Some(v) = self.sections.get_mut(s.key()) {
                 tidy(v, true);
             }
         }
         for p in &mut self.apps {
-            for s in Section::ALL.into_iter().chain(Section::GESTURES) {
+            for s in Section::ALL.into_iter().chain(Section::gestures()) {
                 if let Some(v) = p.sections.get_mut(s.key()) {
                     tidy(v, s.is_corner() || s.is_gesture());
                 }
@@ -1308,6 +1381,25 @@ mod tests {
     }
 
     #[test]
+    fn browser_actions_have_shortcuts_margin_can_press() {
+        let all: Vec<&str> = ClickAction::ALL.iter().filter_map(|a| a.browser_shortcut()).collect();
+        assert_eq!(all.len(), 8);
+        assert!(all.iter().all(|s| crate::keys::parse_shortcut(s).is_some()));
+        assert_eq!(serde_json::to_string(&ClickAction::PageBack).unwrap(), "\"pageBack\"");
+    }
+
+    #[test]
+    fn hold_time_is_left_out_until_set_and_stays_sensible() {
+        let mut st = Settings::default();
+        assert!(!serde_json::to_string(&st).unwrap().contains("holdMs"));
+        assert_eq!(st.hold_ms(), 500);
+        st.hold_ms = Some(750);
+        assert!(serde_json::to_string(&st).unwrap().contains("\"holdMs\":750"));
+        assert_eq!(parse(r#"{ "holdMs": 1 }"#).unwrap().hold_ms(), 400);
+        assert_eq!(parse(r#"{ "holdMs": 99999 }"#).unwrap().hold_ms(), 3000);
+    }
+
+    #[test]
     fn hold_key_is_left_out_until_set() {
         let mut st = Settings::default();
         assert!(!serde_json::to_string(&st).unwrap().contains("holdKey"));
@@ -1433,7 +1525,7 @@ mod tests {
         let mut st = Settings::default();
         st.normalize();
         assert!(!serde_json::to_string(&st).unwrap().contains("Finger"), "an untouched file stays as it was");
-        let v = st.section_mut(Section::gesture(4, Some(false)).unwrap());
+        let v = st.section_mut(Section::gesture(4, Move::Across).unwrap());
         v.slide = SlideAction::Custom;
         v.repeat = true;
         *st.section_mut(Section::FourTap).corner_slot_mut(0) = ClickSpec::with(ClickAction::Keys, "Ctrl+W");
@@ -1442,8 +1534,13 @@ mod tests {
         let mut back = parse(&json).unwrap();
         back.normalize();
         assert_eq!(back, st);
-        assert_eq!((Section::gesture(2, None), Section::gesture(6, None)), (None, None));
-        assert_eq!(Section::gesture(5, Some(true)), Some(Section::FiveUpDown));
+        assert_eq!((Section::gesture(1, Move::Tap), Section::gesture(6, Move::Tap)), (None, None));
+        assert_eq!((Section::gesture(2, Move::UpDown), Section::gesture(2, Move::Pinch)), (None, None), "scroll and zoom");
+        assert_eq!(Section::gesture(5, Move::UpDown), Some(Section::FiveUpDown));
+        for s in Section::gestures() {
+            assert!(s.is_gesture() && s.key().starts_with(["two", "three", "four", "five"][s.fingers() - 2]));
+        }
+        assert_eq!(Section::TopLeft.fingers(), 1);
     }
 
     #[test]

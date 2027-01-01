@@ -23,7 +23,7 @@ BTN_LEFT, BTN_TOUCH, BTN_TOOL_FINGER = 0x110, 0x14A, 0x145
 ABS_X, ABS_Y, ABS_MT_SLOT, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID = 0, 1, 0x2F, 0x35, 0x36, 0x39
 KEY = {"A": 56, "TAB": 15, "CTRL": 29, "SHIFT": 42, "VOLUP": 115, "VOLDOWN": 114, "PLAYPAUSE": 164, "NEXT": 163, "PREV": 165,
        "BRIGHTUP": 225, "BRIGHTDOWN": 224, "META": 125, "D": 32, "PAGEDOWN": 109, "PAGEUP": 104, "W": 17, "MUTE": 113,
-       "LEFT": 105, "RIGHT": 106, "V": 47}
+       "LEFT": 105, "RIGHT": 106, "V": 47, "T": 20}
 NAME = {v: k for k, v in KEY.items()}
 
 UI_SET_EVBIT, UI_SET_KEYBIT, UI_SET_ABSBIT, UI_SET_PROPBIT = 0x40045564, 0x40045565, 0x40045567, 0x4004556E
@@ -448,6 +448,54 @@ def main():
         check("list of actions: goes on after its wait",
               rest == [("CTRL", 1), ("V", 1), ("V", 0), ("CTRL", 0), ("NEXT", 1), ("NEXT", 0)], rest)
         write_settings(lambda s: [s["sections"].pop(k) for k in ("threeFingerLeftRight", "fiveFingerTap")])
+
+        # 16c. holding with several fingers, a second tap, pinches, and two fingers
+        def more(s):
+            s["holdMs"] = 800
+            s["sections"]["threeFingerTap"] = {"clicks": [{"do": "newTab"}, {"do": "closeTab"}], "longPress": {"do": "mute"}}
+            s["sections"]["fiveFingerPinch"] = {"slide": "actions", "clicks": [{"do": "playPause"}, {"do": "nextTrack"}]}
+            s["sections"]["twoFingerLeftRight"] = {"slide": "seek"}
+        write_settings(more)
+        hand(3, 0.0, 0.0, steps=60)
+        e = drain(fd, 0.8)
+        check("three fingers resting 0.6 s: not long enough for 0.8 s", e == [], e)
+        hand(3, 0.0, 0.0, steps=100)
+        e = drain(fd, 0.8)
+        check("three fingers resting 1 s -> the hold action", e == [("MUTE", 1), ("MUTE", 0)], e)
+        hand(3, 0.0, 0.0, steps=8)
+        e = drain(fd, 0.8)
+        check("three-finger tap -> a new browser tab", e == [("CTRL", 1), ("T", 1), ("T", 0), ("CTRL", 0)], e)
+        hand(3, 0.0, 0.0, steps=8)
+        time.sleep(0.08)
+        hand(3, 0.0, 0.0, steps=8)
+        e = drain(fd, 0.8)
+        check("three-finger double tap -> closes the tab", e == [("CTRL", 1), ("W", 1), ("W", 0), ("CTRL", 0)], e)
+
+        def pinch(r0, r1, steps=20):
+            turn = [(0.0, -1.0), (-0.95, -0.3), (-0.6, 0.8), (0.6, 0.8), (0.95, -0.3)]
+            at = lambda i, k: (0.5 + turn[i][0] * (r0 + (r1 - r0) * k / steps) / 1.6, 0.5 + turn[i][1] * (r0 + (r1 - r0) * k / steps))
+            for i in range(5):
+                pad.down(*at(i, 0), slot=i)
+                time.sleep(0.008)
+            for k in range(steps + 1):
+                time.sleep(0.012)
+                for i in range(5):
+                    pad.move(*at(i, k), slot=i)
+            for i in range(5):
+                pad.up(i)
+        pinch(0.15, 0.4)
+        e = drain(fd)
+        check("five fingers apart -> play / pause, once", e == [("PLAYPAUSE", 1), ("PLAYPAUSE", 0)], e)
+        pinch(0.4, 0.15)
+        e = drain(fd)
+        check("five fingers together -> next track, once", e == [("NEXT", 1), ("NEXT", 0)], e)
+        hand(2, 0.35, 0.0)
+        e = drain(fd)
+        check("two-finger swipe right -> seeks forward", presses(e, "RIGHT") >= 3 and presses(e, "LEFT") == 0, e)
+        hand(2, 0.0, 0.3)
+        e = drain(fd)
+        check("two fingers up and down stay with the desktop", e == [], e)
+        write_settings(lambda s: [s.pop("holdMs")] + [s["sections"].pop(k) for k in ("threeFingerTap", "fiveFingerPinch", "twoFingerLeftRight")])
 
         # 17. a disabled Margin does nothing
         write_settings(lambda s: s.update(enabled=False))

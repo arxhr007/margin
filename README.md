@@ -17,14 +17,14 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/settings.png" alt="The Margin settings window: the on/off switch, a map of the touchpad with every edge and corner assigned and the left edge split into volume and brightness halves, a table of three- to five-finger gestures under it, and the editor for the bottom half of the left edge" width="760">
+  <img src="docs/images/settings.png" alt="The Margin settings window: the on/off switch, a map of the touchpad with every edge and corner assigned and the left edge split into volume and brightness halves, a table of two- to five-finger gestures under it, and the editor for the bottom half of the left edge" width="760">
 </p>
 
 Most laptop touchpads only use their middle for gestures. Margin uses the unused strip around the outside:
 
 - **Slide a finger along an edge** to change volume or screen brightness, scrub a video, scroll like the old touchpad scroll strips, zoom, flip through windows or tabs, skip tracks, or switch virtual desktops. No function keys needed. **Split an edge in two** to put two of these on it.
 - **Press or tap a corner** once, twice or three times, or hold it, to run a different action each time: mute, screenshot, lock the PC, open an app or website, press any shortcut, or run a command.
-- **Swipe or tap with three, four or five fingers** anywhere on the touchpad: switch browser tabs, change the volume, close a tab, or anything else an edge or corner can do.
+- **Swipe, tap, hold or pinch with two to five fingers** anywhere on the touchpad: switch browser tabs, change the volume, close a tab, or anything else an edge or corner can do.
 - **Record your own shortcuts** for each slide direction, so an edge can drive any app.
 - **Change things per app** (Windows): the bottom edge can seek in your video player and switch tabs in your browser. Margin can also **turn itself off while a full-screen game or video is in front**, or work **only while you hold a key**.
 
@@ -151,13 +151,13 @@ Each edge and corner either works by touch or needs the touchpad to click. Tick 
 - **Edges by touch** (default): bring a finger in from the laptop body onto the edge, then move along it. No click. A finger that first lands inside the touchpad, or any two-finger contact, never triggers it.
 - **Edges that need a click** (Windows): rest a finger on the edge, press until the touchpad clicks, and slide without letting go. The hardest to trigger by accident.
 - **Corners that need a click** (default): press until the touchpad physically clicks. Taps are ignored.
-- **Corners by touch**: a quick tap that doesn't move away counts as a click, and resting the finger still for half a second counts as press and hold. Use this when your touchpad doesn't click everywhere: many only click near the bottom, so the top corners can't be pressed. On Windows the tap's own click is hidden from apps.
+- **Corners by touch**: a quick tap that doesn't move away counts as a click, and resting the finger still counts as press and hold. Use this when your touchpad doesn't click everywhere: many only click near the bottom, so the top corners can't be pressed. On Windows the tap's own click is hidden from apps.
 
 On Windows, while a slide runs the pointer stays still and nothing is clicked underneath.
 
 ### Corners: press or tap them
 
-Each corner can run a different action for **1, 2 or 3 presses** (or taps), and one more for **press and hold** (or touch and hold): keep it pressed or touched for half a second.
+Each corner can run a different action for **1, 2 or 3 presses** (or taps), and one more for **press and hold** (or touch and hold): keep it pressed or touched for half a second. Next to it you can choose a longer time, up to 2 seconds; it counts for every corner and finger tap.
 
 Defaults: top-left = show desktop, top-right = Task View (1 press) / notifications (2), bottom-left = lock, bottom-right = play/pause (1) / next (2) / previous (3). On the edges: left = volume, right = brightness, top = switch windows, bottom = switch virtual desktops.
 
@@ -169,6 +169,7 @@ Corners, finger taps, and edges or swipes set to *A different action each way* c
 
 - **Media and system:** Mute · Play / pause · Next / previous track · Screenshot · Task View / overview · Show desktop · Lock the PC · Notifications
 - **The window in front:** left half of the screen · right half · maximize / restore · minimize · move to the next screen · close
+- **Browser:** new tab · close the tab · reopen the closed tab · next / previous tab · back / forward · reload. They press the usual shortcut, so they work in every common browser, and go to whichever app is in front
 - **Your own:** **Open an app** · **Open a website** · **Press a shortcut** · **Run a command**
 - **Several actions**, one after another
 
@@ -176,19 +177,26 @@ For **Several actions**, click **Edit actions**, then add up to 20 and put them 
 
 Windows doesn't let Margin move or close windows of apps that run as administrator. On Linux, window actions press the default shortcuts of GNOME or KDE; if you changed those, use *Press a shortcut* instead.
 
-### Three, four or five fingers: swipe or tap
+### Two to five fingers: swipe, tap, hold or pinch
 
-Under the touchpad map is a table of gestures that work anywhere on the pad, not only at its edges. For each number of fingers you can choose an action for **swiping left / right**, one for **swiping up / down**, and one for a **tap**. Swipes have the same actions as edges, taps the same as corners. For example, with four fingers:
+Under the touchpad map is a table of gestures that work anywhere on the pad, not only at its edges. For each number of fingers you can choose an action for **swiping left / right**, one for **swiping up / down**, one for a **pinch** out and in, and up to four for **one, two or three taps** and for **resting the fingers** without moving. Swipes and pinches have the same actions as edges, taps the same as corners. For example, with four fingers:
 
 | Gesture | Set it to |
 | --- | --- |
 | swipe left / right | *Custom keys*, preset *Ctrl+Tab: switch browser tabs* |
 | swipe up / down | *Volume* |
-| tap | *Press a shortcut*, `Ctrl+W` to close the tab |
+| tap | *Browser: close the tab* |
+| pinch | *Zoom in / out* |
 
 To arrange windows, set the three-finger swipe left / right to *A different action each way*, with the right half of the screen for one direction and the left half for the other.
 
-Volume, brightness, seeking, zooming, scrolling and Alt+Tab follow your fingers for as long as you swipe. Tracks, desktops and custom keys are pressed **once per swipe**; tick **Repeat for as long as the fingers move** for more. *A different action each way* always runs once. All gestures start out as *Nothing*.
+Volume, brightness, seeking, zooming, scrolling and Alt+Tab follow your fingers for as long as you swipe or pinch. Tracks, desktops and custom keys are pressed **once per swipe**; tick **Repeat for as long as the fingers move** for more. *A different action each way* always runs once. All gestures start out as *Nothing*. When two or three taps have an action, a single tap waits a moment to see whether another follows.
+
+**Two fingers** can swipe left / right, for example to seek in a video, and tap or hold. Scrolling up and down and pinching to zoom stay with your system.
+
+- A two-finger swipe can also scroll apps that scroll sideways. On Windows Margin hides that scrolling where Windows lets it, but some apps read the touchpad themselves. On Linux it can't be hidden.
+- On Windows, a two-finger tap with an action replaces the right click; leave *1 tap* at *Nothing* to keep it. On Linux you get both.
+- To limit this to your video player, set it there only: see [Per-app settings](#per-app-settings).
 
 **Turn off the gestures your system already has**, or both will react; Margin can't block them. On Windows 11, open *Settings > Bluetooth & devices > Touchpad* (the **Windows touchpad settings** button takes you there) and set swipes and taps to *Nothing* under *Three-finger gestures* and *Four-finger gestures*, for the ones you want to use in Margin. On Linux, GNOME, KDE and other desktops have their own three- and four-finger swipes; where they can't be turned off, use the number of fingers they leave free.
 
@@ -339,9 +347,10 @@ Settings are saved automatically to `%APPDATA%\Margin\settings.json` on Windows 
 | `clicks[].do` | `none`, `mute`, `playPause`, `nextTrack`, `prevTrack`, `screenshot`, `taskView`, `showDesktop`, `lock`, `notifications`, `windowLeft`, `windowRight`, `maximize`, `minimize`, `nextScreen`, `closeWindow`, `app`, `url`, `keys`, `command`, `several` |
 | `clicks[].steps` | for `several`: the list of actions to run in order, each with `do` and `value`. `{ "do": "wait", "value": "500" }` waits 500 milliseconds (10 seconds at most) |
 | `clicks[].value` | the app path, address, shortcut or command line for `app`, `url`, `keys` and `command`. An address without `https://`, like `youtube.com/watch?v=...`, gets it added |
-| `threeFingerLeftRight`, `threeFingerUpDown`, `threeFingerTap` | in `sections`: the gestures with three fingers; the same with `fourFinger…` and `fiveFinger…`. Swipes use `slide`, taps the first of `clicks`. Left out: nothing |
+| `threeFingerLeftRight`, `threeFingerUpDown`, `threeFingerTap` | in `sections`: the gestures with three fingers; the same with `fourFinger…` and `fiveFinger…`, and `…Pinch` for a pinch. With two fingers there are `twoFingerLeftRight` and `twoFingerTap`. Swipes and pinches use `slide`, taps use `clicks` and `longPress`. Left out: nothing |
 | `repeat` | in a swipe with `tracks`, `desktops` or `custom`: `true` presses again and again while the fingers move; left out or `false`, one swipe presses once |
-| `longPress` | the action for pressing and holding the corner, with the same `do` and `value` as a click |
+| `holdMs` | how long to press or touch for `longPress`, in milliseconds, from 400 to 3000. Left out: 500 |
+| `longPress` | the action for pressing and holding the corner, or resting the fingers, with the same `do` and `value` as a click |
 | `needsClick` | in a section: `true` needs the touchpad to click, `false` works by touch (a tap for corners). Left out: edges follow `activation`, corners need a click |
 | `reverse` | in a Scroll edge: `true` scrolls the other way (natural scrolling). Left out: `false` |
 | `momentum` | in a Scroll edge: `false` stops scrolling as soon as the finger lifts. Left out: a quick flick keeps scrolling |
@@ -364,7 +373,7 @@ Settings are saved automatically to `%APPDATA%\Margin\settings.json` on Windows 
 <details>
 <summary><b>A corner (often a top one) does nothing</b></summary>
 
-Many touchpads only click near the bottom, so a top corner can't be pressed until it clicks. Select the corner and untick **Needs a click**: then a tap runs its action, and resting your finger still for half a second runs its hold action.
+Many touchpads only click near the bottom, so a top corner can't be pressed until it clicks. Select the corner and untick **Needs a click**: then a tap runs its action, and resting your finger still runs its hold action.
 </details>
 
 <details>
@@ -431,7 +440,7 @@ cargo test brightness_write -- --ignored --nocapture   # nudges the panel by 1 %
 cargo test startup_round_trip -- --ignored             # writes and removes the "start with Windows" value
 ```
 
-On Linux, `tools/linux-e2e.py` runs the real daemon against a **fake touchpad** created through uinput, performs finger gestures and checks the key events that come out (volume, Alt held through a slide, corner presses, settings reload, custom keys, four-finger swipes and taps). It needs root and a kernel with uinput, and a desktop would also see the fake touchpad, so use a VM, container or WSL:
+On Linux, `tools/linux-e2e.py` runs the real daemon against a **fake touchpad** created through uinput, performs finger gestures and checks the key events that come out (volume, Alt held through a slide, corner presses, settings reload, custom keys, swipes, taps, holds and pinches with several fingers). It needs root and a kernel with uinput, and a desktop would also see the fake touchpad, so use a VM, container or WSL:
 
 ```sh
 cargo build --release && sudo python3 tools/linux-e2e.py target/release/margin

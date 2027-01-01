@@ -32,6 +32,18 @@ pub fn run(spec: &ClickSpec, out: &Output) {
                 out.combo(key, &mods, 1);
             }
         }
+        ClickAction::NewTab
+        | ClickAction::CloseTab
+        | ClickAction::ReopenTab
+        | ClickAction::NextTab
+        | ClickAction::PrevTab
+        | ClickAction::PageBack
+        | ClickAction::PageForward
+        | ClickAction::Reload => {
+            if let Some((key, mods)) = spec.action.browser_shortcut().and_then(keys::parse_shortcut) {
+                out.combo(key, &mods, 1);
+            }
+        }
         ClickAction::App | ClickAction::Command => shell(value),
         ClickAction::Url => open_url(value),
         ClickAction::Keys => match value.and_then(keys::parse_shortcut) {

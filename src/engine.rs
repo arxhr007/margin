@@ -14,7 +14,7 @@
 //! in the corner and lifts again soon, without moving away or clicking.
 //! While a slide runs the pointer is frozen and travel along the edge is turned into steps.
 //!
-//! Three to five fingers anywhere on the pad can swipe or tap (`Section::GESTURES`). A swipe is a slide
+//! Two to five fingers anywhere on the pad can swipe, tap, hold or pinch (`Section::GESTURES`). A swipe is a slide
 //! whose position is the average of the fingers. The most fingers seen since the first one landed decide
 //! which gesture it is, because fingers never land or lift all at once.
 
@@ -22,15 +22,13 @@ use std::collections::{HashSet, VecDeque};
 
 use crate::geometry::{self, Pt};
 use crate::keys;
-use crate::settings::{wait_ms, ClickAction, ClickSpec, Section, SectionSettings, Settings, SlideAction, Speed};
+use crate::settings::{wait_ms, ClickAction, ClickSpec, Move, Section, SectionSettings, Settings, SlideAction, Speed};
 use crate::touchpad::tracker::{TouchPoint, TouchTracker};
 
 const INTENT_WINDOW_MS: u64 = 600;
 const INTENT_TRAVEL: f32 = 0.03;
 /// How long to wait for another click of a multi-click combination.
 pub const MULTI_CLICK_MS: u32 = 300;
-/// How long a corner must be held down to run its long-press action.
-pub const HOLD_MS: u32 = 500;
 /// A touch on a corner that works by touch is a tap when it lifts within this time...
 const TAP_MAX_MS: u64 = 400;
 /// ...without moving further than this (fraction of the touchpad).
@@ -53,10 +51,19 @@ const MOMENTUM_HALF_LIFE_MS: f32 = 300.0;
 const MOMENTUM_STOP_SPEED: f32 = 0.05;
 /// Three or more fingers: how far they move together before it is a swipe, in touchpad heights...
 const SWIPE_TRAVEL: f32 = 0.06;
+/// ...(two fingers wait longer, in case a third is on its way)...
+const TWO_FINGER_SETTLE_MS: u64 = 80;
 /// ...how long after the last finger landed it can start, so a late finger still counts...
 const SWIPE_SETTLE_MS: u64 = 40;
 /// ...and how far a swipe that presses something once has to go, along its direction.
 const SWIPE_ONCE_TRAVEL: f32 = 0.08;
+/// A pinch: how much the fingers' average distance from their middle changes, in touchpad heights...
+const PINCH_TRAVEL: f32 = 0.04;
+/// ...and how much of that there is for each bit the hand as a whole moves. A swipe has hardly any; a
+/// pinch moves the middle too, because the thumb does less than the fingers.
+const PINCH_RATIO: f32 = 0.35;
+/// Fingers move less in a pinch than in a swipe, so it counts for more.
+const PINCH_GAIN: f32 = 2.0;
 /// Touchpads are about this much wider than high.
 const PAD_ASPECT: f32 = 1.6;
 /// All fingers of a tap have landed and lifted within this time.
@@ -116,6 +123,8 @@ enum By {
     Finger(i32),
     /// The average of several fingers, measured from where each of them started.
     Fingers(Vec<(i32, Pt)>),
+    /// How far the fingers have spread since then.
+    Pinch(Vec<(i32, Pt)>),
 }
 
 struct Run {
@@ -147,7 +156,7 @@ struct Candidate {
     born_at: u64,
 }
 
-/// Three or more fingers on the pad, from the moment there are that many until all have lifted.
+/// Several fingers on the pad (two only when they have something to do), from the moment there are that many until all have lifted.
 struct Fingers {
     /// When the first of them landed.
     began: u64,
@@ -217,6 +226,12 @@ impl Engine {
         self.run.is_some()
     }
 
+    /// Two fingers are doing something for Margin: the system's own scrolling must not happen as well.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn replaces_scrolling(&self) -> bool {
+        matches!(&self.run, Some(r) if r.section == Section::TwoAcross)
+    }
+
     pub fn is_sliding(&self) -> bool {
         self.run.is_some()
     }
@@ -242,13 +257,16 @@ impl Engine {
         }
         self.locked = locked;
         if !locked {
-            self.fingers = None; // fingers already down count from where they are now
+            // fingers already down count from where they are now
+            if self.fingers.take().is_some() && !self.holding_click {
+                self.disarm_hold();
+            }
             self.stop_momentum(); // the key may be meant for a shortcut, like the C of Ctrl+C
             return;
         }
         self.stop();
         self.candidate = None;
-        if self.pressed_corner.is_none() && self.touch.is_none() && self.click_corner.is_some() {
+        if self.pressed_corner.is_none() && self.touch.is_none() && self.fingers.is_none() && self.click_corner.is_some() {
             self.finish_clicks(st); // no more clicks can follow
         }
     }
@@ -282,29 +300,61 @@ impl Engine {
         if self.run.is_some() {
             self.follow(fingers, st, env);
         } else if st.enabled {
-            self.watch_fingers(fingers, st, env);
-            if let (Some(f), true) = (&mut self.fingers, tracker.button_down) {
-                f.done = true; // pressing with several fingers is a click, not a tap
-            }
             self.watch(fingers, st, env); // only edges that work by touch qualify, see `entry_edge`
             self.watch_corner(fingers, st, env);
+            self.watch_fingers(fingers, st, env);
+            if tracker.button_down {
+                self.fingers_pressed();
+            }
         }
     }
 
-    /// Three or more fingers: wait until they swipe together, or all lift again (a tap).
+    /// Pressing with several fingers is a click, not a gesture.
+    fn fingers_pressed(&mut self) {
+        let Some(f) = &mut self.fingers else { return };
+        f.done = true;
+        if !self.holding_click {
+            self.disarm_hold();
+        }
+    }
+
+    /// Several fingers landed and lifted again: run what one tap does, or count it when two or three taps
+    /// do something else.
+    fn finger_tap(&mut self, tap: Section, st: &Settings, now: u64) {
+        let clicks = &st.section(tap).clicks;
+        let first = clicks.first().filter(|c| !c.is_unset());
+        if tap == Section::TwoTap && first.is_some() {
+            self.taps_to_swallow += 1; // Windows makes a right click of it
+            self.swallow_until = now + TAP_CLICK_MS;
+        }
+        match first {
+            Some(spec) if self.click_corner.is_none() && clicks[1..].iter().all(|c| c.is_unset()) => {
+                crate::debug!("{tap:?} -> {:?}", spec.action);
+                self.run_click(spec.clone());
+            }
+            _ => self.count_click(tap, st),
+        }
+    }
+
+    /// Several fingers: wait until they swipe together, or all lift again (a tap).
     fn watch_fingers(&mut self, fingers: &[TouchPoint], st: &Settings, env: &dyn Env) {
         let now = env.now_ms();
         if fingers.is_empty() {
             let Some(f) = self.fingers.take() else { return };
-            let Some(tap) = Section::gesture(f.starts.len(), None) else { return };
-            let spec = st.section(tap).corner_slot(0);
-            if !f.done && !f.moved && now.saturating_sub(f.began) <= FINGER_TAP_MS && !spec.is_unset() {
-                crate::debug!("{tap:?} -> {:?}", spec.action);
-                self.run_click(spec);
+            if !self.holding_click {
+                self.disarm_hold();
+            }
+            let Some(tap) = Section::gesture(f.starts.len(), Move::Tap) else { return };
+            let tapped = !f.done && !f.moved && now.saturating_sub(f.began) <= FINGER_TAP_MS;
+            if tapped && st.section(tap).clicks.iter().any(|c| !c.is_unset()) {
+                self.finger_tap(tap, st, now);
+            } else if self.click_corner.is_some_and(Section::is_gesture) {
+                self.finish_clicks(st); // this touch was no further tap
             }
             return;
         }
-        if !self.locked && fingers.len() >= 3 && self.fingers.as_ref().is_none_or(|f| fingers.len() > f.starts.len()) {
+        let enough = if two_fingers_used(st) { 2 } else { 3 };
+        if !self.locked && fingers.len() >= enough && self.fingers.as_ref().is_none_or(|f| fingers.len() > f.starts.len()) {
             let before = self.fingers.take();
             self.fingers = Some(Fingers {
                 began: self.first_touch.unwrap_or(now),
@@ -314,26 +364,61 @@ impl Engine {
                 moved: before.as_ref().is_some_and(|b| b.moved) || fingers.iter().any(|f| !near(f.start, f.current)),
                 done: before.is_some_and(|b| b.done),
             });
+            if !self.holding_click {
+                self.disarm_hold(); // it was for fewer fingers
+                self.wait_for_hold(st);
+            }
             return;
         }
         let Some(f) = &mut self.fingers else { return };
         f.moved |= fingers.iter().any(|now| f.starts.iter().any(|&(id, at)| id == now.id && !near(at, now.current)));
-        if self.locked || f.done || fingers.len() != f.starts.len() || now.saturating_sub(f.complete) < SWIPE_SETTLE_MS {
+        let (count, moving, done) = (f.starts.len(), f.moved || fingers.len() < f.starts.len(), f.done);
+        let settle = if count == 2 { TWO_FINGER_SETTLE_MS } else { SWIPE_SETTLE_MS };
+        let settled = now.saturating_sub(f.complete) >= settle;
+        if moving && !self.holding_click {
+            self.disarm_hold();
+        }
+        if self.locked || done || fingers.len() != count || !settled {
             return;
         }
+        let Some(f) = &mut self.fingers else { return };
         let Some(by) = travelled(&f.starts, fingers) else { return };
-        if (by.x * PAD_ASPECT).hypot(by.y) < SWIPE_TRAVEL {
+        let travel = (by.x * PAD_ASPECT).hypot(by.y);
+        let spread = spread_by(&f.starts, fingers);
+        let pinch = Section::gesture(count, Move::Pinch)
+            .filter(|&s| st.section(s).slide != SlideAction::Off && spread.abs() > travel * PINCH_RATIO);
+        if if pinch.is_some() { spread.abs() < PINCH_TRAVEL } else { travel < SWIPE_TRAVEL } {
             return;
         }
         f.done = true;
         let vertical = by.y.abs() > by.x.abs() * PAD_ASPECT;
-        let Some(s) = Section::gesture(f.starts.len(), Some(vertical)) else { return };
-        let by_fingers = By::Fingers(f.starts.clone());
+        let swipe = Section::gesture(count, if vertical { Move::UpDown } else { Move::Across });
+        let Some(s) = pinch.or(swipe) else { return };
+        let (by, by_fingers) = match pinch {
+            Some(_) => (Pt::new(0.0, spread * PINCH_GAIN), By::Pinch(f.starts.clone())),
+            None => (by, By::Fingers(f.starts.clone())),
+        };
+        if self.click_corner.is_some_and(Section::is_gesture) {
+            self.finish_clicks(st); // no further tap is coming
+        }
         let cfg = st.section(s).clone();
         // one press per swipe is measured from where the fingers landed, steps from where they are now
         let origin = if presses_once(s, &cfg) { 0.0 } else { geometry::along(s, by) };
         if self.begin(s, cfg, by_fingers, origin, false) {
             self.follow(fingers, st, env);
+        }
+    }
+
+    /// The fingers on the pad may be about to rest there: start timing it. If they belong to a further tap
+    /// of several, wait for them to lift instead.
+    fn wait_for_hold(&mut self, st: &Settings) {
+        let Some(f) = self.fingers.as_ref().filter(|f| !f.moved && !f.done) else { return };
+        let Some(tap) = Section::gesture(f.starts.len(), Move::Tap) else { return };
+        if self.click_corner == Some(tap) {
+            self.effects.push(Effect::StopClickTimer);
+        } else if !st.section(tap).long_press.is_unset() {
+            self.hold_armed = true;
+            self.effects.push(Effect::StartHoldTimer);
         }
     }
 
@@ -491,7 +576,10 @@ impl Engine {
                 }
                 finger.current
             }
-            By::Fingers(starts) => match travelled(starts, fingers) {
+            By::Fingers(starts) | By::Pinch(starts) => match travelled(starts, fingers) {
+                Some(_) if fingers.len() == starts.len() && matches!(run.by, By::Pinch(_)) => {
+                    Pt::new(0.0, spread_by(starts, fingers) * PINCH_GAIN)
+                }
                 Some(p) if fingers.len() == starts.len() => p,
                 _ => {
                     if fingers.len() < starts.len() {
@@ -708,10 +796,6 @@ impl Engine {
         if !st.enabled {
             return false;
         }
-        if let Some(f) = &mut self.fingers {
-            f.done = true; // as in `on_frame`, for touchpads that don't report their button
-        }
-
         // The click Windows makes for a corner tap (no button bit: it isn't a real press).
         if self.taps_to_swallow > 0 {
             if env.now_ms() > self.swallow_until {
@@ -723,6 +807,8 @@ impl Engine {
                 return true;
             }
         }
+
+        self.fingers_pressed(); // as in `on_frame`, for touchpads that don't report their button
 
         // A click during a slide-in run is part of the gesture.
         if self.run.is_some() {
@@ -808,6 +894,9 @@ impl Engine {
         }
         let corner = if self.holding_click {
             self.pressed_corner
+        } else if let Some(f) = self.fingers.as_mut().filter(|f| !f.done && !f.moved) {
+            f.done = true; // lifting them is not a tap, and moving them no swipe
+            Section::gesture(f.starts.len(), Move::Tap)
         } else {
             self.touch.as_ref().filter(|t| !t.held).map(|t| t.corner)
         };
@@ -910,6 +999,23 @@ fn travelled(starts: &[(i32, Pt)], fingers: &[TouchPoint]) -> Option<Pt> {
         }
     }
     (n > 0.0).then(|| Pt::new(x / n, y / n))
+}
+
+/// How much further from their middle the fingers are on average than at `starts`, in touchpad heights.
+fn spread_by(starts: &[(i32, Pt)], fingers: &[TouchPoint]) -> f32 {
+    let spread = |points: &[Pt]| {
+        let n = points.len().max(1) as f32;
+        let (x, y) = (points.iter().map(|p| p.x).sum::<f32>() / n, points.iter().map(|p| p.y).sum::<f32>() / n);
+        points.iter().map(|p| ((p.x - x) * PAD_ASPECT).hypot(p.y - y)).sum::<f32>() / n
+    };
+    let (before, now): (Vec<Pt>, Vec<Pt>) =
+        starts.iter().filter_map(|s| fingers.iter().find(|f| f.id == s.0).map(|f| (s.1, f.current))).unzip();
+    spread(&now) - spread(&before)
+}
+
+/// Two fingers scroll and right-click, so Margin only looks at them when they have something to do.
+fn two_fingers_used(st: &Settings) -> bool {
+    geometry::is_assigned(Section::TwoAcross, st) || geometry::is_assigned(Section::TwoTap, st)
 }
 
 /// Swipes that press something do it once, unless the user wants them to go on. A held modifier
@@ -1583,7 +1689,7 @@ mod tests {
 
         r.frame(&[(1, 0.05, 0.95)]);
         assert!(r.fx().contains(&Effect::StartHoldTimer));
-        r.env.advance(HOLD_MS as u64);
+        r.env.advance(r.st.hold_ms() as u64);
         r.engine.hold_timer_fired(&r.st);
         assert_eq!(r.fx(), vec![Effect::RunClick(ClickSpec::of(ClickAction::PlayPause))]);
         r.lift();
@@ -2099,6 +2205,166 @@ mod tests {
         assert!(fx.contains(&Effect::StartMomentumTimer) && !fx.contains(&Effect::StopMomentumTimer), "{fx:?}");
         r.frame(&[(1, 0.5, 0.5)]);
         assert_eq!(r.fx(), vec![Effect::StopMomentumTimer]);
+    }
+
+    fn ran(fx: &[Effect]) -> Vec<ClickAction> {
+        fx.iter().filter_map(|e| if let Effect::RunClick(s) = e { Some(s.action) } else { None }).collect()
+    }
+
+    #[test]
+    fn several_fingers_can_tap_twice_or_three_times() {
+        let mut r = Rig::new();
+        let clicks = [ClickAction::Mute, ClickAction::Lock].map(ClickSpec::of).to_vec();
+        r.st.section_mut(Section::ThreeTap).clicks = clicks;
+        r.hand_tap(3);
+        let fx = r.fx();
+        assert!(ran(&fx).is_empty() && fx.contains(&Effect::StartClickTimer), "a second tap may follow");
+        r.engine.click_timer_fired(&r.st);
+        assert_eq!(ran(&r.fx()), [ClickAction::Mute]);
+
+        r.hand_tap(3);
+        r.env.advance(100);
+        r.hand_tap(3);
+        assert_eq!(ran(&r.fx()), [ClickAction::Lock]);
+        assert!(r.engine.is_idle());
+
+        r.hand_tap(3);
+        r.fx();
+        r.hand_swipe(3, 0.4, 0.0);
+        assert_eq!(ran(&r.fx()), [ClickAction::Mute], "a swipe after one tap leaves it at one");
+    }
+
+    #[test]
+    fn resting_several_fingers_runs_the_hold_action_instead_of_the_tap() {
+        let mut r = Rig::new();
+        let v = r.st.section_mut(Section::FourTap);
+        v.clicks = vec![ClickSpec::of(ClickAction::Mute)];
+        v.long_press = ClickSpec::of(ClickAction::Lock);
+        (1..=4).for_each(|k| r.hand(k, 0.0, 0.0));
+        assert_eq!(r.fx(), vec![Effect::StartHoldTimer]);
+        r.env.advance(500);
+        r.engine.hold_timer_fired(&r.st);
+        assert_eq!(ran(&r.fx()), [ClickAction::Lock]);
+        (0..=20).for_each(|i| r.hand(4, 0.02 * i as f32, 0.0));
+        r.lift();
+        assert_eq!(r.fx(), vec![], "neither a tap nor a swipe");
+
+        r.hand_tap(4);
+        assert_eq!(ran(&r.fx()), [ClickAction::Mute], "a quick tap is still a tap");
+        r.engine.hold_timer_fired(&r.st);
+        assert_eq!(r.fx(), vec![], "a late timer does nothing");
+
+        (1..=4).for_each(|k| r.hand(k, 0.0, 0.0));
+        r.fx();
+        r.hand(4, 0.05, 0.0);
+        assert_eq!(r.fx(), vec![Effect::StopHoldTimer], "moving is not resting");
+    }
+
+    #[test]
+    fn a_hold_is_for_all_the_fingers_that_landed() {
+        let mut r = Rig::new();
+        r.st.section_mut(Section::ThreeTap).long_press = ClickSpec::of(ClickAction::Mute);
+        (1..=4).for_each(|k| r.hand(k, 0.0, 0.0));
+        assert_eq!(r.fx(), vec![Effect::StartHoldTimer, Effect::StopHoldTimer], "a fourth finger came");
+        r.engine.hold_timer_fired(&r.st);
+        assert_eq!(r.fx(), vec![]);
+    }
+
+    impl Rig {
+        /// `n` fingers in a circle (the first one is the thumb, at the bottom) whose radius goes from `from`
+        /// to `to` touchpad heights. With `still_thumb` only the others move.
+        fn pinch(&mut self, n: i32, from: f32, to: f32, still_thumb: bool) {
+            for step in 0..=25 {
+                let at: Vec<_> = (0..n)
+                    .map(|i| {
+                        let part = if still_thumb && i == 0 { 0.0 } else { (step - 5).max(0) as f32 / 20.0 };
+                        let (radius, turn) = (from + (to - from) * part, std::f32::consts::TAU * i as f32 / n as f32);
+                        (i + 1, 0.5 + radius * turn.sin() / PAD_ASPECT, 0.5 - radius * turn.cos())
+                    })
+                    .collect();
+                self.frame(&at);
+                self.env.advance(12);
+            }
+            self.lift();
+        }
+    }
+
+    #[test]
+    fn fingers_moving_apart_or_together_are_a_pinch() {
+        for (n, s) in [(3, Section::ThreePinch), (4, Section::FourPinch), (5, Section::FivePinch)] {
+            for still_thumb in [false, true] {
+                let mut r = Rig::new();
+                r.st.section_mut(s).slide = SlideAction::Zoom;
+                let swipe = Section::gesture(n as usize, Move::UpDown).unwrap();
+                r.st.section_mut(swipe).slide = SlideAction::Volume;
+                let notches = |fx: Vec<Effect>| {
+                    fx.iter().map(|e| if let Effect::CtrlWheel(n) = e { *n } else { panic!("{e:?}") }).sum::<i32>()
+                };
+                r.pinch(n, 0.15, 0.4, still_thumb);
+                assert!(notches(r.fx()) >= 3, "{n} fingers apart zoom in");
+                r.pinch(n, 0.4, 0.15, still_thumb);
+                assert!(notches(r.fx()) <= -3, "{n} fingers together zoom out");
+            }
+        }
+    }
+
+    #[test]
+    fn a_pinch_can_run_an_action_once_and_is_no_swipe_or_tap() {
+        let mut r = Rig::new();
+        let v = r.st.section_mut(Section::FivePinch);
+        v.slide = SlideAction::Actions;
+        v.clicks = [ClickAction::TaskView, ClickAction::ShowDesktop].map(ClickSpec::of).to_vec();
+        r.st.section_mut(Section::FiveTap).clicks = vec![ClickSpec::of(ClickAction::Mute)];
+        r.pinch(5, 0.15, 0.4, false);
+        assert_eq!(ran(&r.fx()), [ClickAction::TaskView]);
+        r.pinch(5, 0.4, 0.15, false);
+        assert_eq!(ran(&r.fx()), [ClickAction::ShowDesktop]);
+    }
+
+    #[test]
+    fn a_swipe_stays_a_swipe_when_the_pinch_is_used_too() {
+        let mut r = Rig::new();
+        r.st.section_mut(Section::ThreePinch).slide = SlideAction::Zoom;
+        r.st.section_mut(Section::ThreeUpDown).slide = SlideAction::Volume;
+        r.hand_swipe(3, 0.0, 0.4);
+        let fx = r.fx();
+        assert!(!fx.is_empty() && fx.iter().all(|e| matches!(e, Effect::Tap { vk: keys::VOLUME_UP, .. })), "{fx:?}");
+    }
+
+    #[test]
+    fn two_fingers_are_left_alone_until_they_have_something_to_do() {
+        let mut r = Rig::new();
+        (1..=2).for_each(|k| r.hand(k, 0.0, 0.0));
+        assert!(r.engine.is_idle() && r.engine.fingers.is_none());
+        r.lift();
+        r.hand_swipe(2, 0.4, 0.0);
+        assert_eq!(r.fx(), vec![]);
+
+        r.st.section_mut(Section::TwoAcross).slide = SlideAction::Seek;
+        r.hand_swipe(2, 0.0, 0.4);
+        assert_eq!(r.fx(), vec![], "up and down still scrolls");
+        for (dx, key) in [(0.4, keys::RIGHT), (-0.4, keys::LEFT)] {
+            r.hand_swipe(2, dx, 0.0);
+            assert!(r.fx().iter().filter(|e| matches!(e, Effect::Tap { vk, .. } if *vk == key)).count() >= 3);
+        }
+    }
+
+    #[test]
+    fn a_two_finger_tap_replaces_the_right_click() {
+        let mut r = Rig::new();
+        r.st.section_mut(Section::TwoTap).clicks = vec![ClickSpec::of(ClickAction::PlayPause)];
+        r.hand_tap(2);
+        assert_eq!(ran(&r.fx()), [ClickAction::PlayPause]);
+        assert!(r.engine.mouse_down(&r.tracker, &r.st, &r.env), "hidden");
+        r.engine.mouse_up(&r.st);
+        assert!(!r.engine.mouse_down(&r.tracker, &r.st, &r.env), "only that one");
+
+        // with just a hold, the tap is still a right click
+        let v = r.st.section_mut(Section::TwoTap);
+        v.clicks.clear();
+        v.long_press = ClickSpec::of(ClickAction::Mute);
+        r.hand_tap(2);
+        assert!(!r.engine.mouse_down(&r.tracker, &r.st, &r.env));
     }
 
     #[test]

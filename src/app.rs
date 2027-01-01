@@ -13,7 +13,7 @@ use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, WTSU
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::engine::{Effect, Engine, Env, HOLD_MS, MOMENTUM_TICK_MS, MULTI_CLICK_MS};
+use crate::engine::{Effect, Engine, Env, MOMENTUM_TICK_MS, MULTI_CLICK_MS};
 use crate::settings::{self, HoldKey, Settings};
 use crate::touchpad::raw::RawTouchpad;
 use crate::touchpad::tracker::TouchTracker;
@@ -29,6 +29,8 @@ const TIMER_WATCH: usize = 3;
 const TIMER_HOLD: usize = 4;
 const TIMER_MOMENTUM: usize = 5;
 const TIMER_STEP: usize = 6;
+/// Windows keeps scrolling for a moment after two fingers lift.
+const WHEEL_REST_MS: u64 = 600;
 const SAVE_DELAY_MS: u32 = 400;
 /// How often settings.json is checked for changes made outside Margin (by hand, or a synced copy).
 const WATCH_MS: u32 = 1000;
@@ -96,6 +98,11 @@ impl State {
     /// Collects what the engine produced and schedules it to run once the current callback has returned.
     fn engine_done(&mut self) {
         FREEZE.with(|f| f.set(self.engine.freeze_pointer()));
+        if self.engine.replaces_scrolling() {
+            NO_WHEEL_UNTIL.with(|t| t.set(crate::now_ms() + WHEEL_REST_MS));
+        } else if self.tracker.count() > 0 {
+            NO_WHEEL_UNTIL.with(|t| t.set(0)); // the next touch
+        }
         let fx = self.engine.take_effects();
         self.let_go |= hook::in_the_way() && (self.engine.is_engaged() || fx.iter().any(Effect::is_output));
         if fx.is_empty() && !self.let_go {
@@ -169,6 +176,8 @@ impl State {
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     static FREEZE: Cell<bool> = const { Cell::new(false) };
+    /// The mouse hook hides wheel movement until then (`now_ms`).
+    static NO_WHEEL_UNTIL: Cell<u64> = const { Cell::new(0) };
     static MAIN: Cell<isize> = const { Cell::new(0) };
     static BRIGHTNESS: RefCell<Option<brightness::Brightness>> = const { RefCell::new(None) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
@@ -201,6 +210,11 @@ pub fn main_hwnd() -> HWND {
 
 pub fn freeze_pointer() -> bool {
     FREEZE.with(|f| f.get())
+}
+
+/// Two fingers are swiping for Margin, so Windows' own scrolling with them is hidden.
+pub fn hide_wheel() -> bool {
+    NO_WHEEL_UNTIL.with(|t| t.get() > crate::now_ms())
 }
 
 pub fn mouse_down() -> bool {
@@ -360,7 +374,7 @@ fn run_effect(effect: Effect) {
             let _ = KillTimer(main_hwnd(), TIMER_CLICK);
         },
         Effect::StartHoldTimer => unsafe {
-            SetTimer(main_hwnd(), TIMER_HOLD, HOLD_MS, None);
+            SetTimer(main_hwnd(), TIMER_HOLD, read_settings(|s| s.hold_ms()).unwrap_or(500), None);
         },
         Effect::StopHoldTimer => unsafe {
             let _ = KillTimer(main_hwnd(), TIMER_HOLD);

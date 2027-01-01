@@ -8,7 +8,7 @@ use super::actions;
 use super::devices::{self, Probe, Touchpad};
 use super::output::Output;
 use super::sys::Fd;
-use crate::engine::{Effect, Engine, Env, HOLD_MS, MOMENTUM_TICK_MS, MULTI_CLICK_MS};
+use crate::engine::{Effect, Engine, Env, MOMENTUM_TICK_MS, MULTI_CLICK_MS};
 use crate::settings::{self, Activation, Section, Settings};
 use crate::touchpad::tracker::TouchTracker;
 
@@ -122,7 +122,7 @@ impl Daemon {
                 Effect::RunClick(spec) => actions::run(&spec, &self.out),
                 Effect::StartClickTimer => self.click_deadline = Some(crate::now_ms() + MULTI_CLICK_MS as u64),
                 Effect::StopClickTimer => self.click_deadline = None,
-                Effect::StartHoldTimer => self.hold_deadline = Some(crate::now_ms() + HOLD_MS as u64),
+                Effect::StartHoldTimer => self.hold_deadline = Some(crate::now_ms() + self.settings.hold_ms() as u64),
                 Effect::StopHoldTimer => self.hold_deadline = None,
                 Effect::StartMomentumTimer => self.momentum_deadline = Some(crate::now_ms() + MOMENTUM_TICK_MS as u64),
                 Effect::StopMomentumTimer => self.momentum_deadline = None,
