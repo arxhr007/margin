@@ -58,6 +58,10 @@ const ID_STEP_REMOVE: u16 = 218;
 const ID_STEP_UP: u16 = 219;
 const ID_STEP_DOWN: u16 = 220;
 const ID_STEPS_BACK: u16 = 221;
+const ID_HOLD_TIME: u16 = 222;
+
+/// How long a press and hold can take, in milliseconds.
+const HOLD_TIMES: [u32; 5] = [500, 750, 1000, 1500, 2000];
 
 const TIP_ALL_APPS: &str =
     "Click a section of the touchpad, or a gesture below it, to change it. Orange dots show your fingers. Hold Ctrl + Shift while sliding for fine steps.";
@@ -912,6 +916,8 @@ fn build_slide_choice(c: &mut Cursor, section: Section, v: &SectionSettings) {
     };
     if matches!(v.slide, SlideAction::Custom | SlideAction::Actions) {
         // the two boxes already say which way does what
+    } else if section.is_pinch() {
+        c.para("Move the fingers apart for more / next / up, together for less / previous / down.", false, false, 6.0);
     } else if section.is_gesture() {
         c.para(&direction.replace("Slide", "Swipe"), false, false, 6.0);
     } else {
@@ -927,26 +933,25 @@ fn build_slide_choice(c: &mut Cursor, section: Section, v: &SectionSettings) {
 fn build_gesture(c: &mut Cursor, section: Section, st: &Settings) {
     let v = st.section(section).clone();
     if section.is_click() {
-        c.para("A quick tap with these fingers:", true, false, 4.0);
-        build_click_slot(c, &v.corner_slot(0), 0);
-        c.gap(10.0);
-        c.para("Touch the touchpad with all the fingers and lift them again, without pressing it down or moving them.", false, false, 6.0);
+        c.para("Touch with all the fingers, without pressing or moving:", true, false, 2.0);
+        build_slots(c, section, &v, false, st.hold_ms());
+        c.gap(8.0);
     } else {
-        c.para("Swiping with these fingers controls:", true, false, 4.0);
+        c.para(if section.is_pinch() { "Pinching with these fingers controls:" } else { "Swiping with these fingers controls:" }, true, false, 4.0);
         build_slide_choice(c, section, &v);
         let presses = matches!(v.slide, SlideAction::Tracks | SlideAction::Desktops | SlideAction::Custom);
         if presses && !(v.slide == SlideAction::Custom && v.hold_modifiers) {
             c.check(ID_REPEAT, "Repeat for as long as the fingers move", v.repeat, 4.0);
         }
     }
-    let n = Section::GESTURES.iter().position(|&s| s == section).map_or(3, |i| i / 3 + 3);
-    let note = if n == 5 {
-        "Works anywhere on the touchpad, if it can tell five fingers apart; some stop at three or four."
-    } else {
-        "Windows has its own three- and four-finger gestures. Set them to \"Nothing\", or both will react."
+    let note = match (section, section.fingers()) {
+        (Section::TwoTap, _) => "A tap with an action replaces the right click. Without one, two fingers still right-click.",
+        (_, 2) => "Apps that scroll sideways may also do that. Scrolling up and down stays normal.",
+        (_, 5) => "Works anywhere on the touchpad, if it can tell five fingers apart; some stop at three or four.",
+        _ => "Windows has its own three- and four-finger gestures. Set them to \"Nothing\", or both will react.",
     };
-    c.para(note, false, true, 6.0);
-    if n < 5 {
+    c.hint(note);
+    if c.y + px(28.0, c.scale) <= c.bottom && section.fingers() < 5 {
         let button = make_child(c.parent, w!("BUTTON"), "Windows touchpad settings\u{2026}", BS_PUSHBUTTON | WS_TABSTOP.0, 0, ID_TOUCHPAD, c.font);
         move_to(button, c.x, c.y, px(190.0, c.scale), px(28.0, c.scale));
         c.register(button, false);
@@ -955,16 +960,14 @@ fn build_gesture(c: &mut Cursor, section: Section, st: &Settings) {
 
 fn build_custom_keys(c: &mut Cursor, section: Section, v: &crate::settings::SectionSettings) {
     let gesture = section.is_gesture();
-    let slide = if gesture { "Swipe" } else { "Slide" };
-    let (fwd, back) = if section.is_vertical() { ("up", "down") } else { ("right", "left") };
 
     let mut items: Vec<&str> = vec!["Choose a preset\u{2026}"];
     items.extend(KEY_PRESETS.iter().map(|p| p.0));
     c.combo(ID_PRESET, &items, 0, 8.0);
 
-    c.para(&format!("{slide} {fwd} presses:"), false, false, 2.0);
+    c.para(&format!("{} presses:", slot_title(section, 0, false)), false, false, 2.0);
     let (fwd_box, _) = c.edit_row(ID_FWD_BOX, v.forward.as_deref().unwrap_or(""), Some((ID_FWD_REC, "Record")), true, 6.0);
-    c.para(&format!("{slide} {back} presses:"), false, false, 2.0);
+    c.para(&format!("{} presses:", slot_title(section, 1, false)), false, false, 2.0);
     let (back_box, _) = c.edit_row(ID_BACK_BOX, v.back.as_deref().unwrap_or(""), Some((ID_BACK_REC, "Record")), true, 6.0);
     ui(|u| {
         u.record_pairs.push((ID_FWD_REC, fwd_box));
@@ -989,23 +992,50 @@ fn build_corner(c: &mut Cursor, section: Section, st: &Settings) {
     let click = st.needs_click(section);
     c.check(ID_NEEDS_CLICK, "Needs a click (untick: a tap is enough)", click, 8.0);
     c.para(if click { "Press this corner until the touchpad clicks:" } else { "Tap this corner:" }, true, false, 2.0);
-    for i in 0..CORNER_SLOTS {
-        c.gap(6.0);
-        c.para(&slot_title(section, i, click), false, false, 2.0);
-        build_click_slot(c, &v.corner_slot(i), i);
-    }
+    build_slots(c, section, &v, click, st.hold_ms());
     c.gap(10.0);
     let hint = if click {
-        "This corner reacts only to a real press, never to a tap. Press and hold means keeping the touchpad pressed for half a second. Untick \"Needs a click\" if your touchpad doesn't click here (many only click near the bottom)."
+        "This corner reacts only to a real press, never to a tap. Press and hold means keeping the touchpad pressed. Untick \"Needs a click\" if your touchpad doesn't click here (many only click near the bottom)."
     } else {
-        "A tap is a quick touch that doesn't move away; the tap's own click is hidden from apps. Touch and hold means resting the finger still for half a second. Unused corners stay normal touchpad."
+        "A tap is a quick touch that doesn't move away; the tap's own click is hidden from apps. Touch and hold means resting the finger still. Unused corners stay normal touchpad."
     };
     c.hint(hint);
 }
 
+/// The actions of a corner or tap: for one to three clicks or taps, and for holding.
+fn build_slots(c: &mut Cursor, section: Section, v: &SectionSettings, click: bool, hold_ms: u32) {
+    for i in 0..CORNER_SLOTS {
+        c.gap(6.0);
+        if i == LONG_PRESS_SLOT {
+            build_hold_title(c, &slot_title(section, i, click), hold_ms);
+        } else {
+            c.para(&slot_title(section, i, click), false, false, 2.0);
+        }
+        build_click_slot(c, &v.corner_slot(i), i);
+    }
+}
+
+/// "Press and hold for" with the time next to it. The time is the same everywhere.
+fn build_hold_title(c: &mut Cursor, title: &str, hold_ms: u32) {
+    let (x, width, y) = (c.x, c.width, c.y);
+    let combo_w = px(110.0, c.scale);
+    let mut times = HOLD_TIMES.to_vec();
+    if !times.contains(&hold_ms) {
+        times.push(hold_ms); // from settings.json
+    }
+    let names: Vec<String> = times.iter().map(|&ms| format!("{} s", ms as f32 / 1000.0)).collect();
+    c.y += px(4.0, c.scale);
+    c.width -= combo_w;
+    c.para(&format!("{title} for:"), false, false, 0.0);
+    (c.x, c.width, c.y) = (x + width - combo_w, combo_w, y);
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    c.combo(ID_HOLD_TIME, &names, times.iter().position(|&ms| ms == hold_ms).unwrap_or(0), 3.0);
+    (c.x, c.width) = (x, width);
+}
+
 /// What starts the action in a slot: "2 clicks", "Swipe left".
 fn slot_title(section: Section, slot: usize, click: bool) -> String {
-    if section.is_corner() {
+    if section.is_click() {
         return match (slot, click) {
             (0, true) => "1 click".into(),
             (0, false) => "1 tap".into(),
@@ -1015,8 +1045,8 @@ fn slot_title(section: Section, slot: usize, click: bool) -> String {
             (n, false) => format!("{} taps", n + 1),
         };
     }
-    if section.is_click() {
-        return "Tap".into();
+    if section.is_pinch() {
+        return if slot == 0 { "Pinch out (apart)".into() } else { "Pinch in (together)".into() };
     }
     let verb = if section.is_gesture() { "Swipe" } else { "Slide" };
     let way = match (section.is_vertical(), slot) {
@@ -1464,6 +1494,12 @@ fn on_command(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
             let on = is_checked(control);
             edit_section(section, |v| v.repeat = on);
             changed();
+        }
+        ID_HOLD_TIME if code == CBN_SELCHANGE => {
+            if let Some(&ms) = HOLD_TIMES.get(combo_index(control)) {
+                app::edit_settings(|s| s.hold_ms = (ms != 500).then_some(ms));
+                changed();
+            }
         }
         ID_TOUCHPAD if code == 0 => {
             let page = ClickSpec::with(ClickAction::Url, "ms-settings:devices-touchpad");

@@ -1,4 +1,4 @@
-//! A drawing of the touchpad with its eight sections, and under it a table of the gestures with three to
+//! A drawing of the touchpad with its eight sections, and under it a table of the gestures with two to
 //! five fingers. Click a section or a gesture to select it.
 //! Fingers currently on the real touchpad are shown as dots, so you can see where the zones are.
 
@@ -57,18 +57,23 @@ struct Spot {
     second: bool,
 }
 
-/// The gesture table: a line of column titles, then a row for three, four and five fingers.
+/// The gesture table: a line of column titles, then a row for two, three, four and five fingers.
 const TABLE_TITLES: f32 = 20.0;
 const TABLE_ROW: f32 = 28.0;
 const TABLE_NAMES: f32 = 62.0;
-const TABLE_HEIGHT: f32 = TABLE_TITLES + 3.0 * TABLE_ROW + 6.0;
+const TABLE_HEIGHT: f32 = TABLE_TITLES + 4.0 * TABLE_ROW + 6.0;
+
+/// The gestures with their places in the table.
+fn table() -> impl Iterator<Item = (i32, i32, Section)> {
+    (1..).zip(Section::GESTURES).flat_map(|(row, line)| (1..).zip(line).filter_map(move |(column, s)| Some((row, column, s?))))
+}
 
 /// Where a cell of the table is. Row 0 has the titles, column 0 the numbers of fingers.
 fn table_cell(client: &RECT, scale: f32, row: i32, column: i32) -> RECT {
     let side = 12.0 * scale;
     let top = client.bottom as f32 - TABLE_HEIGHT * scale;
     let names = TABLE_NAMES * scale;
-    let w = (client.right as f32 - 2.0 * side - names) / 3.0;
+    let w = (client.right as f32 - 2.0 * side - names) / 4.0;
     let x = |c: i32| if c == 0 { side } else { side + names + w * (c - 1) as f32 };
     let y = |r: i32| if r == 0 { top } else { top + (TABLE_TITLES + TABLE_ROW * (r - 1) as f32) * scale };
     RECT { left: x(column) as i32, top: y(row) as i32, right: x(column + 1) as i32, bottom: y(row + 1) as i32 }
@@ -128,8 +133,8 @@ fn hit_test(hwnd: HWND, x: i32, y: i32) -> Option<Spot> {
         let _ = GetClientRect(hwnd, &mut client);
     }
     let scale = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0;
-    for (i, &section) in Section::GESTURES.iter().enumerate() {
-        let r = table_cell(&client, scale, i as i32 / 3 + 1, i as i32 % 3 + 1);
+    for (row, column, section) in table() {
+        let r = table_cell(&client, scale, row, column);
         if (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y) {
             return Some(Spot { section, second: false });
         }
@@ -254,7 +259,11 @@ fn summary(s: Section, st: &Settings, second: bool) -> String {
 fn gesture_summary(s: Section, st: &Settings) -> String {
     let v = st.section(s);
     if s.is_click() {
-        return labels::click_brief(&v.corner_slot(0));
+        let used: Vec<String> = v.corner_actions().map(labels::click_brief).collect();
+        return match used.len() {
+            0 | 1 => used.concat(),
+            n => format!("{} +{}", used[0], n - 1),
+        };
     }
     match (v.slide, v.forward.as_deref()) {
         (SlideAction::Custom, Some(keys)) if !keys.trim().is_empty() => keys.to_string(),
@@ -417,16 +426,16 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
     }
 
     // the gestures with several fingers
-    for (column, title) in ["", "Swipe left / right", "Swipe up / down", "Tap"].into_iter().enumerate() {
+    for (column, title) in ["", "Swipe left / right", "Swipe up / down", "Tap / hold", "Pinch"].into_iter().enumerate() {
         let r = table_cell(&client, scale, 0, column as i32);
         text_in(hdc, small, title, r, rgb(100, 100, 106), DT_CENTER);
     }
-    for (row, title) in ["3 fingers", "4 fingers", "5 fingers"].into_iter().enumerate() {
+    for (row, title) in ["2 fingers", "3 fingers", "4 fingers", "5 fingers"].into_iter().enumerate() {
         let r = table_cell(&client, scale, row as i32 + 1, 0);
         text_in(hdc, normal, title, r, rgb(40, 40, 45), DT_LEFT);
     }
-    for (i, &s) in Section::GESTURES.iter().enumerate() {
-        let mut r = table_cell(&client, scale, i as i32 / 3 + 1, i as i32 % 3 + 1);
+    for (row, column, s) in table() {
+        let mut r = table_cell(&client, scale, row, column);
         let gap = (2.0 * scale).round() as i32;
         (r.left, r.top, r.right, r.bottom) = (r.left + gap, r.top + gap, r.right - gap, r.bottom - gap);
         let is_selected = s == selected;

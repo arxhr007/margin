@@ -42,6 +42,14 @@ pub fn run(spec: &ClickSpec) {
         | ClickAction::Minimize
         | ClickAction::NextScreen
         | ClickAction::CloseWindow => crate::window::run(spec.action),
+        ClickAction::NewTab
+        | ClickAction::CloseTab
+        | ClickAction::ReopenTab
+        | ClickAction::NextTab
+        | ClickAction::PrevTab
+        | ClickAction::PageBack
+        | ClickAction::PageForward
+        | ClickAction::Reload => press_shortcut(spec.action.browser_shortcut()),
         ClickAction::App => toggle_app(value),
         ClickAction::Url => open_url(value),
         ClickAction::Keys => press_shortcut(value),

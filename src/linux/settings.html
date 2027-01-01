@@ -59,7 +59,7 @@
   .zlabel { fill: var(--ink); font-size: 4.4px; pointer-events: none; text-anchor: middle; dominant-baseline: central; }
   .zlabel.small { font-size: 3.2px; }
   .zlabel.sel { font-weight: 700; }
-  .gestures { display: grid; grid-template-columns: auto repeat(3, minmax(0, 1fr)); gap: 6px; align-items: center; margin-top: 14px; font-size: 13px; }
+  .gestures { display: grid; grid-template-columns: auto repeat(4, minmax(0, 1fr)); gap: 6px; align-items: center; margin-top: 14px; font-size: 13px; }
   .gestures .head { color: var(--muted); text-align: center; }
   .gesture { min-height: 32px; padding: 4px 6px; font-size: 13px; overflow: hidden; text-overflow: ellipsis; border: 1px dashed var(--padline); background: transparent; color: var(--ink); }
   .gesture.assigned { background: var(--zone); border-style: solid; }
@@ -107,11 +107,21 @@ const TOKEN = new URLSearchParams(location.search).get("t") || "";
 const SECTIONS = ["topLeft", "topRight", "bottomLeft", "bottomRight", "left", "right", "top", "bottom"];
 const NAMES = { left: "Left edge", right: "Right edge", top: "Top edge", bottom: "Bottom edge", topLeft: "Top-left corner", topRight: "Top-right corner", bottomLeft: "Bottom-left corner", bottomRight: "Bottom-right corner" };
 // Swipes and taps with several fingers, anywhere on the touchpad: a row per number of fingers.
-const GESTURES = ["threeFingerLeftRight", "threeFingerUpDown", "threeFingerTap", "fourFingerLeftRight", "fourFingerUpDown", "fourFingerTap", "fiveFingerLeftRight", "fiveFingerUpDown", "fiveFingerTap"];
-GESTURES.forEach((k, i) => { NAMES[k] = ["Three", "Four", "Five"][Math.floor(i / 3)] + ["-finger swipe left / right", "-finger swipe up / down", "-finger tap"][i % 3]; });
+// Scrolling and zooming with two fingers belong to the desktop, so those two cells stay empty.
+const FINGERS = ["two", "three", "four", "five"];
+const MOVES = [["LeftRight", "swipe left / right"], ["UpDown", "swipe up / down"], ["Tap", "tap"], ["Pinch", "pinch"]];
+const GESTURES = FINGERS.flatMap(n => MOVES.map(([move, name]) => {
+  if (n === "two" && (move === "UpDown" || move === "Pinch")) return null;
+  const k = n + "Finger" + move;
+  NAMES[k] = n[0].toUpperCase() + n.slice(1) + "-finger " + name;
+  return k;
+}));
 const isGesture = k => GESTURES.includes(k);
 const isTap = k => isGesture(k) && k.endsWith("Tap");
-const isVertical = k => k === "left" || k === "right" || k.endsWith("UpDown");
+const isPinch = k => k.endsWith("Pinch");
+const isVertical = k => k === "left" || k === "right" || k.endsWith("UpDown") || isPinch(k); // out counts as up
+// What the two directions are called: "Slide up", "Swipe right", "Pinch out (apart)".
+const WAYS = k => isPinch(k) ? ["Pinch out (apart)", "Pinch in (together)"] : (isVertical(k) ? ["up", "down"] : ["right", "left"]).map(d => (isGesture(k) ? "Swipe " : "Slide ") + d);
 const SLIDES = [
   ["off", "Nothing (normal touchpad)", ""], ["volume", "Volume", "Volume"], ["brightness", "Screen brightness", "Brightness"],
   ["seek", "Seek video / audio", "Seek"], ["zoom", "Zoom in / out", "Zoom"], ["tabs", "Switch windows (Alt+Tab)", "Windows"],
@@ -125,6 +135,7 @@ const CLICKS = [
   ["windowLeft", "Window: left half of the screen", "Left"], ["windowRight", "Window: right half of the screen", "Right"],
   ["maximize", "Window: maximize", "Max"], ["minimize", "Window: minimize", "Min"],
   ["nextScreen", "Window: move to the next screen", "Screen"], ["closeWindow", "Window: close", "Close"],
+  ["newTab", "Browser: new tab", "New tab"], ["closeTab", "Browser: close the tab", "Close tab"], ["reopenTab", "Browser: reopen the closed tab", "Reopen"], ["nextTab", "Browser: next tab", "Next tab"], ["prevTab", "Browser: previous tab", "Prev tab"], ["pageBack", "Browser: back", "Back"], ["pageForward", "Browser: forward", "Forward"], ["reload", "Browser: reload", "Reload"],
   ["app", "Run a program…", "App"], ["url", "Open a website…", "Url"], ["keys", "Press a shortcut…", "Keys"], ["command", "Run a command…", "Run"],
   ["several", "Several actions…", "List"], ["wait", "Wait…", "Wait"],
 ];
@@ -216,8 +227,7 @@ function summary(k, h = 0) {
 
 function assigned(k) {
   const s = section(k);
-  if (isTap(k)) return peekSlot(s, 0).do !== "none";
-  return isCorner(k) ? cornerActions(s).length > 0 : s.slide !== "off" || (!!s.secondHalf && s.secondHalf.slide !== "off");
+  return isCorner(k) || isTap(k) ? cornerActions(s).length > 0 : s.slide !== "off" || (!!s.secondHalf && s.secondHalf.slide !== "off");
 }
 
 function renderPad() {
@@ -254,16 +264,17 @@ function renderPad() {
 const brief = c => (c.do === "keys" && c.value ? c.value : (CLICKS.find(x => x[0] === c.do) || [])[2] || "");
 function gestureSummary(k) {
   const s = section(k);
-  if (isTap(k)) return brief(peekSlot(s, 0));
+  if (isTap(k)) { const used = cornerActions(s).map(brief); return used.length > 1 ? `${used[0]} +${used.length - 1}` : used.join(""); }
   // in reading order: left / right, up / down
   if (s.slide === "actions") return (isVertical(k) ? [0, 1] : [1, 0]).map(i => brief(peekSlot(s, i))).filter(Boolean).join(" / ");
   return s.slide === "custom" && s.forward ? s.forward : summary(k);
 }
 
 function renderGestures() {
-  let h = `<span></span><span class="head">Swipe left / right</span><span class="head">Swipe up / down</span><span class="head">Tap</span>`;
+  let h = `<span></span><span class="head">Swipe left / right</span><span class="head">Swipe up / down</span><span class="head">Tap / hold</span><span class="head">Pinch</span>`;
   GESTURES.forEach((k, i) => {
-    if (i % 3 === 0) h += `<span>${i / 3 + 3} fingers</span>`;
+    if (i % 4 === 0) h += `<span>${i / 4 + 2} fingers</span>`;
+    if (!k) { h += "<span></span>"; return; }
     const text = gestureSummary(k);
     h += `<button type="button" class="gesture${assigned(k) ? " assigned" : ""}${k === selected ? " sel" : ""}" data-k="${k}" aria-pressed="${k === selected}" aria-label="${NAMES[k]}${text ? ": " + esc(text) : ""}">${esc(text)}</button>`;
   });
@@ -288,6 +299,19 @@ function clickChoice(s, i) {
   }
   return h;
 }
+// The actions of a corner or tap: for one to three clicks or taps, and for holding.
+function slotFields(s, click) {
+  const [one, many, hold] = click ? ["1 click", " clicks", "Press and hold"] : ["1 tap", " taps", "Touch and hold"];
+  const ms = S.holdMs || 500, times = [...new Set([500, 750, 1000, 1500, 2000, ms])];
+  let h = "";
+  for (let i = 0; i <= HOLD_SLOT; i++) {
+    const title = i === HOLD_SLOT
+      ? `${hold} for <select id="holdMs" style="width:auto;display:inline-block" aria-label="How long to hold, for every corner and tap">${times.map(t => `<option value="${t}"${t === ms ? " selected" : ""}>${t / 1000} s</option>`).join("")}</select>`
+      : i === 0 ? one : i + 1 + many;
+    h += `<div class="field"><span>${title}</span>${clickChoice(s, i)}</div>`;
+  }
+  return h + windowHint(s, [0, 1, 2, HOLD_SLOT]);
+}
 function valueBox(c, i, j = "") {
   if (!NEEDS_VALUE[c.do]) return "";
   const box = `<input type="text" id="val${i}-${j}" data-val="${i}" data-step="${j}" class="val" placeholder="${NEEDS_VALUE[c.do]}" value="${esc(c.value || "")}" spellcheck="false">`;
@@ -306,16 +330,13 @@ function renderEditor() {
   const s = isCorner(selected) ? section(selected) : halfOf(selected, half);
   let h = `<h2>${NAMES[selected]}${split ? ", " + HALF_NAMES(selected)[half].toLowerCase() : ""}</h2>`;
   if (isTap(selected)) {
-    h += `<div class="field"><span>A quick tap with these fingers:</span>${clickChoice(s, 0)}</div>${windowHint(s, [0])}`;
-    h += `<p class="hint">Touch the touchpad with all the fingers and lift them again, without pressing it down or moving them.</p>`;
+    h += `<p class="field"><span>Touch with all the fingers, without pressing or moving:</span></p>${slotFields(s, false)}`;
   } else if (!isCorner(selected)) {
     if (!isGesture(selected)) h += `<label class="inline"><input type="checkbox" id="split"${split ? " checked" : ""}> Split in two halves, each with its own action</label>`;
     if (split) h += `<div class="field" style="margin-top:8px"><select id="half">${HALF_NAMES(selected).map((n, i) => `<option value="${i}"${i === half ? " selected" : ""}>${n}</option>`).join("")}</select></div>`;
-    h += `<div class="field" style="margin-top:8px"><span>${isGesture(selected) ? "Swiping with these fingers" : "Sliding along this " + (split ? "half" : "edge")} controls:</span><select id="slide">${option(SLIDES, s.slide)}</select></div>`;
+    h += `<div class="field" style="margin-top:8px"><span>${isPinch(selected) ? "Pinching with these fingers" : isGesture(selected) ? "Swiping with these fingers" : "Sliding along this " + (split ? "half" : "edge")} controls:</span><select id="slide">${option(SLIDES, s.slide)}</select></div>`;
     if (s.slide === "custom") {
-      const vertical = isVertical(selected);
-      const verb = isGesture(selected) ? "Swipe " : "Slide ";
-      const [a, b] = (vertical ? ["up", "down"] : ["right", "left"]).map(d => verb + d);
+      const [a, b] = WAYS(selected);
       h += `<div class="field"><span>Preset</span><select id="preset"><option value="">Choose a preset…</option>${PRESETS.map((p, i) => `<option value="${i}">${p[0]}</option>`).join("")}</select></div>`;
       h += `<div class="field"><span>${a} presses:</span><div class="keyrow"><input type="text" id="fwd" value="${esc(s.forward || "")}" spellcheck="false"><button data-rec="fwd">Record</button></div></div>`;
       h += `<div class="field"><span>${b} presses:</span><div class="keyrow"><input type="text" id="back" value="${esc(s.back || "")}" spellcheck="false"><button data-rec="back">Record</button></div></div>`;
@@ -324,8 +345,7 @@ function renderEditor() {
     }
     const vertical = isVertical(selected);
     if (s.slide === "actions") {
-      const verb = isGesture(selected) ? "Swipe " : "Slide ";
-      (vertical ? ["up", "down"] : ["right", "left"]).forEach((way, i) => { h += `<div class="field"><span>${verb + way}:</span>${clickChoice(s, i)}</div>`; });
+      WAYS(selected).forEach((way, i) => { h += `<div class="field"><span>${way}:</span>${clickChoice(s, i)}</div>`; });
       h += windowHint(s, [0, 1]);
     }
     const direction = s.slide === "scroll"
@@ -333,7 +353,7 @@ function renderEditor() {
         ? (s.reverse ? "Slide up to scroll down, down to scroll up, like moving the page itself." : "Slide up to scroll up, down to scroll down, like dragging a scroll bar.")
         : (s.reverse ? "Slide right to scroll left, left to scroll right." : "Slide right to scroll right, left to scroll left.")) + " The window under the pointer scrolls."
       : (vertical ? "Slide up for more / next, down for less / previous." : "Slide right for forward / next, left for back / previous.");
-    if (s.slide !== "actions") h += `<p class="hint">${isGesture(selected) ? direction.replaceAll("Slide", "Swipe") : direction}</p>`;
+    if (s.slide !== "actions") h += `<p class="hint">${isPinch(selected) ? "Move the fingers apart for more / next / up, together for less / previous / down." : isGesture(selected) ? direction.replaceAll("Slide", "Swipe") : direction}</p>`;
     if (s.slide === "scroll") {
       h += `<label class="inline"><input type="checkbox" id="reverse"${s.reverse ? " checked" : ""}> Reverse direction (natural scrolling)</label><br>`;
       h += `<label class="inline"><input type="checkbox" id="momentum"${s.momentum !== false ? " checked" : ""}> Keep scrolling after a quick flick</label>`;
@@ -346,17 +366,15 @@ function renderEditor() {
     const click = needsClick(selected);
     h += `<label class="inline"><input type="checkbox" id="needsClick"${click ? " checked" : ""}> Needs a click (untick: a tap is enough)</label>`;
     h += `<p class="field"><span>${click ? "Press this corner until the touchpad clicks:" : "Tap this corner:"}</span></p>`;
-    const [one, many, hold] = click ? ["1 click", " clicks", "Press and hold"] : ["1 tap", " taps", "Touch and hold"];
-    for (let i = 0; i <= HOLD_SLOT; i++) {
-      h += `<div class="field"><span>${i === HOLD_SLOT ? hold : i === 0 ? one : i + 1 + many}</span>${clickChoice(s, i)}</div>`;
-    }
-    h += windowHint(s, [0, 1, 2, HOLD_SLOT]);
+    h += slotFields(s, click);
     h += click
-      ? `<p class="hint">This corner reacts only to a real press, never to a tap. Press and hold means keeping the touchpad pressed for half a second; on Linux the app under the pointer also sees that press. Untick "Needs a click" if your touchpad doesn't click here (many only click near the bottom).</p>`
-      : `<p class="hint">A tap is a quick touch that doesn't move away. Touch and hold means resting the finger still for half a second. On Linux the app under the pointer also sees the tap. Unused corners stay a normal touchpad.</p>`;
+      ? `<p class="hint">This corner reacts only to a real press, never to a tap. Press and hold means keeping the touchpad pressed; on Linux the app under the pointer also sees that press. Untick "Needs a click" if your touchpad doesn't click here (many only click near the bottom).</p>`
+      : `<p class="hint">A tap is a quick touch that doesn't move away. Touch and hold means resting the finger still. On Linux the app under the pointer also sees the tap. Unused corners stay a normal touchpad.</p>`;
   }
   if (isGesture(selected)) {
-    h += GESTURES.indexOf(selected) < 6
+    h += selected === "twoFingerTap" ? `<p class="hint">Your desktop still makes its right click of a two-finger tap: Margin only listens to the touchpad and can't stop it.</p>`
+      : selected.startsWith("two") ? `<p class="hint">Apps that scroll sideways will also do that: Margin only listens to the touchpad and can't stop it. Scrolling up and down stays normal.</p>`
+      : !selected.startsWith("five")
       ? `<p class="hint">Works anywhere on the touchpad. GNOME, KDE and other desktops have their own gestures with three and four fingers, and Margin can't stop them: both will react unless you turn those off.</p>`
       : `<p class="hint">Works anywhere on the touchpad, if it can tell five fingers apart; some stop at three or four.</p>`;
   }
@@ -498,6 +516,7 @@ $("#editor").addEventListener("change", e => {
     const [, f, b, hold] = PRESETS[+t.value];
     s.forward = f; s.back = b; s.holdModifiers = hold; changed(); renderEditor();
   } else if (t.id === "hold") { s.holdModifiers = t.checked; changed(); if (isGesture(selected)) renderEditor(); }
+  else if (t.id === "holdMs") { if (+t.value === 500) delete S.holdMs; else S.holdMs = +t.value; changed(); }
   else if (t.id === "repeat") { if (t.checked) s.repeat = true; else delete s.repeat; changed(); }
   else if (t.id === "reverse") { if (t.checked) s.reverse = true; else delete s.reverse; changed(); renderEditor(); }
   else if (t.id === "momentum") { if (t.checked) delete s.momentum; else s.momentum = false; changed(); }

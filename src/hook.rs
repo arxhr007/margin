@@ -59,6 +59,7 @@ unsafe extern "system" fn callback(code: i32, wparam: WPARAM, lparam: LPARAM) ->
 fn handle(msg: u32) -> bool {
     match msg {
         WM_MOUSEMOVE => app::freeze_pointer(),
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => app::hide_wheel(),
         WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
             // Raw input for this click may still be queued behind the hook call; read it first.
             DRAINING.with(|d| d.set(true));
