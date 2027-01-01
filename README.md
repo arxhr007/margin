@@ -109,7 +109,7 @@ cargo build --release     # target/release/margin  (margin.exe on Windows)
   <img src="docs/images/hud-brightness.png" alt="On-screen display showing Brightness 70%" height="61">
   &nbsp;&nbsp;&nbsp;
   <img src="docs/images/hud-seek.png" alt="On-screen display showing a seek of 10 seconds" height="61">
-  <br><sub>The small on-screen display for brightness and seeking on Windows. Volume uses the normal Windows volume flyout.</sub>
+  <br><sub>The small on-screen display for brightness and seeking on Windows. Volume uses the normal Windows volume flyout. Untick <b>Show brightness and seek pop-up</b> at the bottom of the settings window to hide it.</sub>
 </p>
 
 <p align="center">
@@ -142,7 +142,7 @@ For **Scroll**, two more boxes: **Reverse direction (natural scrolling)** makes 
 
 **Split an edge in two:** tick **Split in two halves, each with its own action** in the edge's editor, then click a half on the map (or pick it in the list under the box) and choose its action. For example volume on the top half of the left edge and brightness on the bottom half. A slide keeps the action of the half it started in, even when it moves on into the other half. *Needs a click* counts for the whole edge.
 
-Slide **up or right** for "more / next" and **down or left** for "less / previous". The *Speed* setting changes how far you must slide per step. On Windows, hold **Ctrl + Shift** while sliding for fine steps (not for *Scroll*, where those keys would change what the wheel does).
+Slide **up or right** for "more / next" and **down or left** for "less / previous". The *Speed* setting changes how far you must slide per step. To tune one edge, swipe or pinch by itself, choose its **Distance per step** in its editor, from 1% to 30% of the touchpad: a short distance does more in one swipe, a long one less. *Automatic* follows *Speed*. On Windows, hold **Ctrl + Shift** while sliding for fine steps (not for *Scroll*, where those keys would change what the wheel does).
 
 ### Touch or click
 
@@ -190,12 +190,12 @@ Under the touchpad map is a table of gestures that work anywhere on the pad, not
 
 To arrange windows, set the three-finger swipe left / right to *A different action each way*, with the right half of the screen for one direction and the left half for the other.
 
-Volume, brightness, seeking, zooming, scrolling and Alt+Tab follow your fingers for as long as you swipe or pinch. Tracks, desktops and custom keys are pressed **once per swipe**; tick **Repeat for as long as the fingers move** for more. *A different action each way* always runs once. All gestures start out as *Nothing*. When two or three taps have an action, a single tap waits a moment to see whether another follows.
+Volume, brightness, seeking, zooming, scrolling and Alt+Tab follow your fingers for as long as you swipe or pinch. Tracks, desktops and custom keys are pressed **once per swipe**; tick **Repeat for as long as the fingers move** for more. *A different action each way* runs once too, unless you tick the same box. All gestures start out as *Nothing*. When two or three taps have an action, a single tap waits a moment to see whether another follows.
 
 **Two fingers** can swipe left / right, for example to seek in a video, and tap or hold. Scrolling up and down and pinching to zoom stay with your system.
 
 - A two-finger swipe can also scroll apps that scroll sideways. On Windows Margin hides that scrolling where Windows lets it, but some apps read the touchpad themselves. On Linux it can't be hidden.
-- On Windows, a two-finger tap with an action replaces the right click; leave *1 tap* at *Nothing* to keep it. On Linux you get both.
+- On Windows, a two-finger tap with an action replaces the right click; hold **Ctrl, Alt or Shift** while tapping to right-click anyway, or leave *1 tap* at *Nothing*. On Linux you get both.
 - To limit this to your video player, set it there only: see [Per-app settings](#per-app-settings).
 
 **Turn off the gestures your system already has**, or both will react; Margin can't block them. On Windows 11, open *Settings > Bluetooth & devices > Touchpad* (the **Windows touchpad settings** button takes you there) and set swipes and taps to *Nothing* under *Three-finger gestures* and *Four-finger gestures*, for the ones you want to use in Margin. On Linux, GNOME, KDE and other desktops have their own three- and four-finger swipes; where they can't be turned off, use the number of fingers they leave free.
@@ -348,7 +348,8 @@ Settings are saved automatically to `%APPDATA%\Margin\settings.json` on Windows 
 | `clicks[].steps` | for `several`: the list of actions to run in order, each with `do` and `value`. `{ "do": "wait", "value": "500" }` waits 500 milliseconds (10 seconds at most) |
 | `clicks[].value` | the app path, address, shortcut or command line for `app`, `url`, `keys` and `command`. An address without `https://`, like `youtube.com/watch?v=...`, gets it added |
 | `threeFingerLeftRight`, `threeFingerUpDown`, `threeFingerTap` | in `sections`: the gestures with three fingers; the same with `fourFinger…` and `fiveFinger…`, and `…Pinch` for a pinch. With two fingers there are `twoFingerLeftRight` and `twoFingerTap`. Swipes and pinches use `slide`, taps use `clicks` and `longPress`. Left out: nothing |
-| `repeat` | in a swipe with `tracks`, `desktops` or `custom`: `true` presses again and again while the fingers move; left out or `false`, one swipe presses once |
+| `repeat` | in a swipe with `tracks`, `desktops` or `custom`, or an edge or swipe with `actions`: `true` presses again and again while the fingers move; left out or `false`, one swipe presses once |
+| `stepPercent` | in an edge, swipe or pinch: how far the fingers move for each step, in percent of the touchpad, from 1 to 50. Left out: follows `speed` |
 | `holdMs` | how long to press or touch for `longPress`, in milliseconds, from 400 to 3000. Left out: 500 |
 | `longPress` | the action for pressing and holding the corner, or resting the fingers, with the same `do` and `value` as a click |
 | `needsClick` | in a section: `true` needs the touchpad to click, `false` works by touch (a tap for corners). Left out: edges follow `activation`, corners need a click |
@@ -356,6 +357,7 @@ Settings are saved automatically to `%APPDATA%\Margin\settings.json` on Windows 
 | `momentum` | in a Scroll edge: `false` stops scrolling as soon as the finger lifts. Left out: a quick flick keeps scrolling |
 | `secondHalf` | in an edge: splits it in two. The edge's own settings then cover its top half (left and right edges) or left half (top and bottom edges); `secondHalf` holds the other half's `slide`, `forward`, `back`, `holdModifiers`, `reverse` and `momentum`. Left out: one action for the whole edge |
 | `offInFullscreen` | `true`: Margin turns itself off while a full-screen app or game is in front (Windows). Left out: `false` |
+| `hidePopup` | `true`: no on-screen display for brightness and seeking (Windows). Left out: `false` |
 | `holdKey` | gestures work only while this key is held (Windows): `leftCtrl`, `rightCtrl`, `leftAlt`, `rightAlt`, `leftShift`, `rightShift`, `leftWin`, `rightWin`, `capsLock`, `menu`, `insert`, `scrollLock`, or `f13` to `f24`. Left out: no key needed |
 | `apps` | per-app settings (Windows): a list of `{ "app": "vlc", "sections": { ... } }`. `app` is the program's name without `.exe`; its `sections` replace those sections while that app is in front |
 

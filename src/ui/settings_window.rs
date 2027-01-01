@@ -19,6 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::pad_view::{self, WM_PAD_CLICKED};
 use crate::app;
+use crate::engine::presses_once;
 use crate::keys;
 use crate::labels;
 use crate::settings::{self, AppProfile, ClickAction, ClickSpec, HoldKey, Section, SectionSettings, Settings, SlideAction, Speed, CORNER_SLOTS, LONG_PRESS_SLOT, MAX_STEPS};
@@ -36,6 +37,7 @@ const ID_FULLSCREEN: u16 = 107;
 const ID_EXPORT: u16 = 108;
 const ID_IMPORT: u16 = 109;
 const ID_HOLD_KEY: u16 = 110;
+const ID_POPUP: u16 = 111;
 const ID_SLIDE: u16 = 200;
 const ID_PRESET: u16 = 201;
 const ID_FWD_BOX: u16 = 202;
@@ -59,9 +61,12 @@ const ID_STEP_UP: u16 = 219;
 const ID_STEP_DOWN: u16 = 220;
 const ID_STEPS_BACK: u16 = 221;
 const ID_HOLD_TIME: u16 = 222;
+const ID_STEP_SIZE: u16 = 223;
 
 /// How long a press and hold can take, in milliseconds.
 const HOLD_TIMES: [u32; 5] = [500, 750, 1000, 1500, 2000];
+/// Distances per step to choose from, in percent of the touchpad.
+const STEP_SIZES: [f32; 11] = [1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 10.0, 15.0, 20.0, 25.0, 30.0];
 
 const TIP_ALL_APPS: &str =
     "Click a section of the touchpad, or a gesture below it, to change it. Orange dots show your fingers. Hold Ctrl + Shift while sliding for fine steps.";
@@ -127,6 +132,7 @@ struct Ui {
     speed: HWND,
     startup: HWND,
     fullscreen: HWND,
+    popup: HWND,
     hold_key: HWND,
     hold_key_cap: HWND,
     /// "Settings for:" list of All apps and the per-app profiles, with its Add / Remove buttons
@@ -270,6 +276,7 @@ pub fn reload() {
         set_all_click_box(activation, &st);
         SendMessageW(speed, CB_SETCURSEL, WPARAM(st.speed as usize), LPARAM(0));
         SendMessageW(fullscreen, BM_SETCHECK, WPARAM(st.off_in_fullscreen as usize), LPARAM(0));
+        SendMessageW(ui(|u| u.popup).unwrap_or_default(), BM_SETCHECK, WPARAM(!st.hide_popup as usize), LPARAM(0));
         SendMessageW(hold_key, CB_SETCURSEL, WPARAM(hold_key_index(st.hold_key)), LPARAM(0));
         refresh_switch_control(enabled, st.enabled);
         SendMessageW(edge_trk, TBM_SETPOS, WPARAM(1), LPARAM(pct(st.edge_depth, 5, 25) as isize));
@@ -358,6 +365,7 @@ fn create() {
                 speed: HWND::default(),
                 startup: HWND::default(),
                 fullscreen: HWND::default(),
+                popup: HWND::default(),
                 hold_key: HWND::default(),
                 hold_key_cap: HWND::default(),
                 profile: HWND::default(),
@@ -452,6 +460,7 @@ fn create_controls(hwnd: HWND) {
     let speed = make_child(hwnd, w!("COMBOBOX"), "", CBS_DROPDOWNLIST | WS_VSCROLL.0 | tab, 0, ID_SPEED, font);
     let startup = make_child(hwnd, w!("BUTTON"), "Start with Windows", BS_AUTOCHECKBOX | tab, 0, ID_STARTUP, font);
     let fullscreen = make_child(hwnd, w!("BUTTON"), "Turn off while a full-screen app or game is in front", BS_AUTOCHECKBOX | tab, 0, ID_FULLSCREEN, font);
+    let popup = make_child(hwnd, w!("BUTTON"), "Show brightness and seek pop-up", BS_AUTOCHECKBOX | tab, 0, ID_POPUP, font);
     let cap_speed = make_child(hwnd, w!("STATIC"), "Speed:", 0, 0, 0, font);
     let cap_profile = make_child(hwnd, w!("STATIC"), "Settings for:", 0, 0, 0, font);
     let profile = make_child(hwnd, w!("COMBOBOX"), "", CBS_DROPDOWNLIST | WS_VSCROLL.0 | tab, 0, ID_PROFILE, font);
@@ -474,6 +483,7 @@ fn create_controls(hwnd: HWND) {
         SendMessageW(hold_key, CB_SETCURSEL, WPARAM(hold_key_index(st.hold_key)), LPARAM(0));
         SendMessageW(startup, BM_SETCHECK, WPARAM(startup::enabled() as usize), LPARAM(0));
         SendMessageW(fullscreen, BM_SETCHECK, WPARAM(st.off_in_fullscreen as usize), LPARAM(0));
+        SendMessageW(popup, BM_SETCHECK, WPARAM(!st.hide_popup as usize), LPARAM(0));
     }
     LOADING.with(|l| l.set(false));
 
@@ -515,6 +525,7 @@ fn create_controls(hwnd: HWND) {
         u.speed = speed;
         u.startup = startup;
         u.fullscreen = fullscreen;
+        u.popup = popup;
         u.hold_key = hold_key;
         u.hold_key_cap = hold_key_cap;
         u.pad = pad;
@@ -627,6 +638,8 @@ fn layout(hwnd: HWND) {
     move_to(edge_trk, m + px(72.0, s), trk_y, px(170.0, s), trk_h);
     move_to(fixed[2], m + px(270.0, s), trk_y + px(8.0, s), px(80.0, s), px(20.0, s));
     move_to(corner_trk, m + px(352.0, s), trk_y, px(170.0, s), trk_h);
+    let popup = ui(|u| u.popup).unwrap_or_default();
+    move_to(popup, m + px(540.0, s), trk_y + px(5.0, s), px(225.0, s), row_h);
 
     // middle: pad on the left, editor group on the right
     let top = r3 + row_h + px(12.0, s);
@@ -925,7 +938,14 @@ fn build_slide_choice(c: &mut Cursor, section: Section, v: &SectionSettings) {
     }
     if v.slide == SlideAction::Scroll {
         c.check(ID_REVERSE, "Reverse direction (natural scrolling)", v.reverse, 4.0);
-        c.check(ID_MOMENTUM, "Keep scrolling after a quick flick", v.momentum != Some(false), 10.0);
+        c.check(ID_MOMENTUM, "Keep scrolling after a quick flick", v.momentum != Some(false), 6.0);
+    }
+    let presses = matches!(v.slide, SlideAction::Tracks | SlideAction::Desktops | SlideAction::Custom);
+    if v.slide == SlideAction::Actions || (section.is_gesture() && presses && !(v.slide == SlideAction::Custom && v.hold_modifiers)) {
+        c.check(ID_REPEAT, if section.is_gesture() { "Repeat for as long as the fingers move" } else { "Repeat for as long as the finger moves" }, v.repeat, 4.0);
+    }
+    if v.slide != SlideAction::Off && !presses_once(section, v) {
+        build_step_size(c, v);
     }
 }
 
@@ -939,13 +959,9 @@ fn build_gesture(c: &mut Cursor, section: Section, st: &Settings) {
     } else {
         c.para(if section.is_pinch() { "Pinching with these fingers controls:" } else { "Swiping with these fingers controls:" }, true, false, 4.0);
         build_slide_choice(c, section, &v);
-        let presses = matches!(v.slide, SlideAction::Tracks | SlideAction::Desktops | SlideAction::Custom);
-        if presses && !(v.slide == SlideAction::Custom && v.hold_modifiers) {
-            c.check(ID_REPEAT, "Repeat for as long as the fingers move", v.repeat, 4.0);
-        }
     }
     let note = match (section, section.fingers()) {
-        (Section::TwoTap, _) => "A tap with an action replaces the right click. Without one, two fingers still right-click.",
+        (Section::TwoTap, _) => "A tap with an action replaces the right click. Hold Ctrl, Alt or Shift while tapping to right-click anyway.",
         (_, 2) => "Apps that scroll sideways may also do that. Scrolling up and down stays normal.",
         (_, 5) => "Works anywhere on the touchpad, if it can tell five fingers apart; some stop at three or four.",
         _ => "Windows has its own three- and four-finger gestures. Set them to \"Nothing\", or both will react.",
@@ -1015,21 +1031,39 @@ fn build_slots(c: &mut Cursor, section: Section, v: &SectionSettings, click: boo
     }
 }
 
+/// How far the fingers move for each step.
+fn build_step_size(c: &mut Cursor, v: &SectionSettings) {
+    let mut sizes = STEP_SIZES.to_vec();
+    if let Some(own) = v.step_percent.filter(|p| !sizes.contains(p)) {
+        sizes.push(own); // from settings.json
+    }
+    let mut names = vec!["Automatic".to_string()];
+    names.extend(sizes.iter().map(|p| format!("{p}% of touchpad")));
+    let chosen = v.step_percent.and_then(|p| sizes.iter().position(|&s| s == p)).map_or(0, |i| i + 1);
+    build_titled_combo(c, "Distance per step:", ID_STEP_SIZE, &names, chosen, 150.0, 8.0);
+}
+
 /// "Press and hold for" with the time next to it. The time is the same everywhere.
 fn build_hold_title(c: &mut Cursor, title: &str, hold_ms: u32) {
-    let (x, width, y) = (c.x, c.width, c.y);
-    let combo_w = px(110.0, c.scale);
     let mut times = HOLD_TIMES.to_vec();
     if !times.contains(&hold_ms) {
         times.push(hold_ms); // from settings.json
     }
     let names: Vec<String> = times.iter().map(|&ms| format!("{} s", ms as f32 / 1000.0)).collect();
+    let chosen = times.iter().position(|&ms| ms == hold_ms).unwrap_or(0);
+    build_titled_combo(c, &format!("{title} for:"), ID_HOLD_TIME, &names, chosen, 110.0, 3.0);
+}
+
+/// A drop-down with its title on the same line.
+fn build_titled_combo(c: &mut Cursor, title: &str, id: u16, names: &[String], chosen: usize, combo_w: f32, below: f32) {
+    let (x, width, y) = (c.x, c.width, c.y);
+    let combo_w = px(combo_w, c.scale);
     c.y += px(4.0, c.scale);
     c.width -= combo_w;
-    c.para(&format!("{title} for:"), false, false, 0.0);
+    c.para(title, false, false, 0.0);
     (c.x, c.width, c.y) = (x + width - combo_w, combo_w, y);
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    c.combo(ID_HOLD_TIME, &names, times.iter().position(|&ms| ms == hold_ms).unwrap_or(0), 3.0);
+    c.combo(id, &names, chosen, below);
     (c.x, c.width) = (x, width);
 }
 
@@ -1362,6 +1396,11 @@ fn on_command(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
             app::edit_settings(|s| s.off_in_fullscreen = on);
             changed();
         }
+        ID_POPUP if code == 0 => {
+            let show = is_checked(control);
+            app::edit_settings(|s| s.hide_popup = !show);
+            changed();
+        }
         ID_HOLD_KEY if code == CBN_SELCHANGE => {
             let key = combo_index(control).checked_sub(1).and_then(|i| HoldKey::ALL.get(i).copied());
             app::edit_settings(|s| s.hold_key = key);
@@ -1487,13 +1526,22 @@ fn on_command(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
             edit_half(section, |v| v.hold_modifiers = on);
             changed();
             if section.is_gesture() {
-                post_rebuild(hwnd); // the "Repeat" box
+                post_rebuild(hwnd); // the "Repeat" box and the distance per step
             }
         }
         ID_REPEAT if code == 0 => {
             let on = is_checked(control);
-            edit_section(section, |v| v.repeat = on);
+            edit_half(section, |v| v.repeat = on);
             changed();
+            post_rebuild(hwnd); // the distance per step
+        }
+        ID_STEP_SIZE if code == CBN_SELCHANGE => {
+            let choice = combo_index(control).checked_sub(1);
+            // an extra last entry is a distance from settings.json, which stays as it is
+            if choice.is_none_or(|i| i < STEP_SIZES.len()) {
+                edit_half(section, |v| v.step_percent = choice.map(|i| STEP_SIZES[i]));
+                changed();
+            }
         }
         ID_HOLD_TIME if code == CBN_SELCHANGE => {
             if let Some(&ms) = HOLD_TIMES.get(combo_index(control)) {
@@ -1929,7 +1977,7 @@ fn rebuild_for_dpi(hwnd: HWND, dpi: u32) {
     destroy_detail();
     let fixed: Vec<HWND> = ui(|u| {
         let mut all = std::mem::take(&mut u.fixed);
-        all.extend([u.enabled, u.activation, u.speed, u.startup, u.fullscreen, u.hold_key, u.hold_key_cap, u.pad, u.group, u.edge_trk, u.corner_trk, u.tip]);
+        all.extend([u.enabled, u.activation, u.speed, u.startup, u.fullscreen, u.popup, u.hold_key, u.hold_key_cap, u.pad, u.group, u.edge_trk, u.corner_trk, u.tip]);
         all.extend([u.profile, u.add_app, u.remove_app, u.export, u.import]);
         all
     })

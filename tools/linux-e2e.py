@@ -492,10 +492,20 @@ def main():
         hand(2, 0.35, 0.0)
         e = drain(fd)
         check("two-finger swipe right -> seeks forward", presses(e, "RIGHT") >= 3 and presses(e, "LEFT") == 0, e)
+        def own_step(s):
+            s["sections"]["twoFingerLeftRight"]["stepPercent"] = 15
+            s["sections"]["threeFingerLeftRight"] = {"slide": "actions", "repeat": True, "stepPercent": 8, "clicks": [{"do": "nextTab"}]}
+        write_settings(own_step)
+        hand(2, 0.35, 0.0)
+        e = drain(fd)
+        check("15% per step -> the same swipe seeks less", 1 <= presses(e, "RIGHT") <= 2, e)
+        hand(3, 0.35, 0.0)
+        e = drain(fd)
+        check("a repeating action runs again and again", 3 <= presses(e, "TAB") <= 4, e)
         hand(2, 0.0, 0.3)
         e = drain(fd)
         check("two fingers up and down stay with the desktop", e == [], e)
-        write_settings(lambda s: [s.pop("holdMs")] + [s["sections"].pop(k) for k in ("threeFingerTap", "fiveFingerPinch", "twoFingerLeftRight")])
+        write_settings(lambda s: [s.pop("holdMs")] + [s["sections"].pop(k) for k in ("threeFingerTap", "fiveFingerPinch", "twoFingerLeftRight", "threeFingerLeftRight")])
 
         # 17. a disabled Margin does nothing
         write_settings(lambda s: s.update(enabled=False))
